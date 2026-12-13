@@ -1,0 +1,52 @@
+@import url('https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,300;9..144,400;9..144,500;9..144,600&family=Inter:wght@300;400;500;600&display=swap');
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html {
+    scroll-behavior: smooth;
+    -webkit-font-smoothing: antialiased;
+  }
+  body {
+    @apply bg-ivory text-charcoal font-sans;
+  }
+  ::selection {
+    @apply bg-bronze text-white;
+  }
+}
+
+@layer components {
+  .container-page {
+    @apply mx-auto w-full max-w-7xl px-5 sm:px-8 lg:px-12;
+  }
+  .btn-primary {
+    @apply inline-flex items-center justify-center gap-2 bg-charcoal text-ivory px-7 py-3.5 text-[13px] font-medium uppercase tracking-widest2 transition-all duration-300 hover:bg-bronze hover:text-white disabled:opacity-50 disabled:pointer-events-none;
+  }
+  .btn-outline {
+    @apply inline-flex items-center justify-center gap-2 border border-charcoal/30 text-charcoal px-7 py-3.5 text-[13px] font-medium uppercase tracking-widest2 transition-all duration-300 hover:border-charcoal hover:bg-charcoal hover:text-ivory disabled:opacity-50 disabled:pointer-events-none;
+  }
+  .btn-gold {
+    @apply inline-flex items-center justify-center gap-2 bg-bronze text-white px-7 py-3.5 text-[13px] font-medium uppercase tracking-widest2 transition-all duration-300 hover:bg-bronze-dark disabled:opacity-50 disabled:pointer-events-none;
+  }
+  .input-field {
+    @apply w-full border border-charcoal/20 bg-white px-4 py-3 text-sm text-charcoal placeholder-charcoal/40 outline-none transition-colors duration-200 focus:border-bronze;
+  }
+  .label-field {
+    @apply block text-[11px] font-medium uppercase tracking-widest2 text-charcoal/60 mb-2;
+  }
+  .eyebrow {
+    @apply text-[11px] font-medium uppercase tracking-[0.25em] text-bronze;
+  }
+}
+
+@layer utilities {
+  .no-scrollbar::-webkit-scrollbar {
+    display: none;
+  }
+  .no-scrollbar {
+    -ms-overflow-style: none;
+    scrollbar-width: none;
+  }
+}
