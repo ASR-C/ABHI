@@ -6,7 +6,7 @@ import { supabase } from '@/lib/supabase';
 import { resolveDesignImageUrls } from '@/lib/services';
 import { formatINR, slugify } from '@/lib/utils';
 import { ORDER_STATUSES } from '@/types';
-import type { Coupon, Order, OrderItem, OrderStatus, Product, Review, Testimonial, Category } from '@/types';
+import type { Coupon, Order, OrderItem, OrderStatus, Product, ProductVariant, Review, Testimonial, Category } from '@/types';
 
 type Tab = 'overview' | 'products' | 'orders' | 'coupons' | 'moderation';
 
@@ -74,21 +74,34 @@ export function Admin() {
 /* ---------- Overview ---------- */
 
 function Overview() {
-  const [stats, setStats] = useState({ orders: 0, pending: 0, delivered: 0, revenue: 0, products: 0 });
+  const [stats, setStats] = useState({ orders: 0, pending: 0, delivered: 0, revenue: 0, pendingCod: 0, products: 0 });
   const [recent, setRecent] = useState<Order[]>([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     (async () => {
-      const { data: orders } = await supabase.from('orders').select('*').order('created_at', { ascending: false });
-      const { count: productCount } = await supabase.from('products').select('*', { count: 'exact', head: true });
+      const [{ data: orders, error: ordersErr }, { count: productCount, error: prodErr }] = await Promise.all([
+        supabase.from('orders').select('*').order('created_at', { ascending: false }),
+        supabase.from('products').select('*', { count: 'exact', head: true }),
+      ]);
+      if (ordersErr || prodErr) {
+        setError(ordersErr?.message ?? prodErr?.message ?? 'Could not load overview metrics.');
+      }
       const list = (orders ?? []) as Order[];
-      const paidOrCod = list.filter((o) => o.payment_status === 'paid' || o.payment_method === 'cod');
+      const activeOrders = list.filter((o) => o.status !== 'Cancelled' && o.status !== 'Refunded');
+      const paidRevenue = activeOrders
+        .filter((o) => o.payment_status === 'paid')
+        .reduce((s, o) => s + Number(o.total), 0);
+      const pendingCod = activeOrders
+        .filter((o) => o.payment_method === 'cod' && o.payment_status === 'pending')
+        .reduce((s, o) => s + Number(o.total), 0);
       setStats({
         orders: list.length,
         pending: list.filter((o) => ['Pending', 'Confirmed', 'Processing'].includes(o.status)).length,
         delivered: list.filter((o) => o.status === 'Delivered').length,
-        revenue: paidOrCod.filter((o) => o.status !== 'Cancelled' && o.status !== 'Refunded').reduce((s, o) => s + Number(o.total), 0),
+        revenue: paidRevenue,
+        pendingCod,
         products: productCount ?? 0,
       });
       setRecent(list.slice(0, 6));
@@ -102,17 +115,23 @@ function Overview() {
     { label: 'Total Orders', value: stats.orders },
     { label: 'Pending Orders', value: stats.pending },
     { label: 'Delivered', value: stats.delivered },
-    { label: 'Revenue (verified)', value: formatINR(stats.revenue) },
+    {
+      label: 'Collected Revenue',
+      value: formatINR(stats.revenue),
+      sub: stats.pendingCod > 0 ? `COD pending: ${formatINR(stats.pendingCod)}` : undefined,
+    },
     { label: 'Products', value: stats.products },
   ];
 
   return (
     <div className="space-y-10">
+      {error && <p className="text-sm text-red-700">{error}</p>}
       <div className="grid grid-cols-2 gap-4 lg:grid-cols-5">
         {cards.map((c) => (
           <div key={c.label} className="border border-charcoal/10 bg-white p-5">
             <p className="text-[10px] uppercase tracking-widest2 text-charcoal/50">{c.label}</p>
             <p className="mt-2 font-serif text-2xl">{c.value}</p>
+            {c.sub && <p className="mt-1 text-[11px] text-charcoal/50">{c.sub}</p>}
           </div>
         ))}
       </div>
@@ -144,14 +163,21 @@ function Products() {
   const [products, setProducts] = useState<Product[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
   const [editing, setEditing] = useState<Partial<Product> | null>(null);
+  const [originalVariants, setOriginalVariants] = useState<ProductVariant[]>([]);
+  const [imagesText, setImagesText] = useState('');
+  const [variantsText, setVariantsText] = useState('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [listError, setListError] = useState<string | null>(null);
 
   async function load() {
-    const [{ data: p }, { data: c }] = await Promise.all([
+    const [{ data: p, error: pErr }, { data: c, error: cErr }] = await Promise.all([
       supabase.from('products').select('*, product_images(*), product_variants(*)').order('created_at', { ascending: false }),
       supabase.from('categories').select('*').order('sort_order'),
     ]);
+    if (pErr || cErr) {
+      setListError(pErr?.message ?? cErr?.message ?? 'Could not load products.');
+    }
     setProducts((p ?? []) as Product[]);
     setCategories((c ?? []) as Category[]);
   }
@@ -179,34 +205,133 @@ function Products() {
       active: editing.active ?? true,
       stock: Number(editing.stock ?? 0),
     };
-    const { error: err } = editing.id
-      ? await supabase.from('products').update(payload).eq('id', editing.id)
-      : await supabase.from('products').insert(payload);
-    setSaving(false);
-    if (err) {
-      setError(err.message);
+    const { data: savedProduct, error: err } = editing.id
+      ? await supabase.from('products').update(payload).eq('id', editing.id).select('id').single()
+      : await supabase.from('products').insert(payload).select('id').single();
+
+    if (err || !savedProduct) {
+      setSaving(false);
+      setError(err?.message ?? 'Could not save product.');
       return;
     }
+
+    const productId = savedProduct.id;
+
+    // Persist product_images
+    if (editing.id) {
+      const { error: delImgErr } = await supabase.from('product_images').delete().eq('product_id', productId);
+      if (delImgErr) {
+        setSaving(false);
+        setError(delImgErr.message);
+        return;
+      }
+    }
+    const cleanImages = imagesText
+      .split('\n')
+      .map((url) => url.trim())
+      .filter(Boolean)
+      .map((url, idx) => ({
+        product_id: productId,
+        url,
+        alt_text: editing.name || null,
+        sort_order: idx,
+      }));
+    if (cleanImages.length > 0) {
+      const { error: insImgErr } = await supabase.from('product_images').insert(cleanImages);
+      if (insImgErr) {
+        setSaving(false);
+        setError(insImgErr.message);
+        return;
+      }
+    }
+
+    // Persist product_variants (preserve existing IDs where present, delete removed ones)
+    const cleanVariants = variantsText
+      .split('\n')
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .map((line, idx) => {
+        const [rawName, rawType, rawDelta, rawStock] = line.split('|');
+        const name = (rawName ?? '').trim();
+        const option_type = (rawType ?? '').trim() || 'size';
+        const matched =
+          originalVariants.find((v) => v.name === name && v.option_type === option_type) ??
+          originalVariants[idx];
+        return {
+          id: matched?.id ?? crypto.randomUUID(),
+          product_id: productId,
+          name,
+          option_type,
+          price_delta: Number(rawDelta) || 0,
+          stock: Math.max(0, Number(rawStock) || 0),
+          sort_order: idx,
+        };
+      })
+      .filter((v) => v.name.length > 0);
+
+    const nextIds = new Set(cleanVariants.map((v) => v.id));
+    const removedIds = originalVariants.map((v) => v.id).filter((id) => !nextIds.has(id));
+    if (removedIds.length > 0) {
+      const { error: delVarErr } = await supabase.from('product_variants').delete().in('id', removedIds);
+      if (delVarErr) {
+        setSaving(false);
+        setError(delVarErr.message);
+        return;
+      }
+    }
+    if (cleanVariants.length > 0) {
+      const { error: upsertVarErr } = await supabase.from('product_variants').upsert(cleanVariants);
+      if (upsertVarErr) {
+        setSaving(false);
+        setError(upsertVarErr.message);
+        return;
+      }
+    }
+
+    setSaving(false);
     setEditing(null);
+    setOriginalVariants([]);
+    setImagesText('');
+    setVariantsText('');
     load();
   }
 
   async function archive(p: Product) {
-    await supabase.from('products').update({ active: !p.active }).eq('id', p.id);
+    setListError(null);
+    const { error: err } = await supabase.from('products').update({ active: !p.active }).eq('id', p.id);
+    if (err) {
+      setListError(err.message);
+      return;
+    }
     load();
   }
 
   async function deleteProduct(p: Product) {
     if (!confirm(`Delete "${p.name}"? This cannot be undone.`)) return;
-    await supabase.from('products').delete().eq('id', p.id);
+    setListError(null);
+    const { error: err } = await supabase.from('products').delete().eq('id', p.id);
+    if (err) {
+      setListError(err.message);
+      return;
+    }
     load();
   }
 
   return (
     <div className="space-y-6">
-      <button onClick={() => setEditing({ name: '', base_price: 0, stock: 0, active: true })} className="btn-primary">
+      <button
+        onClick={() => {
+          setOriginalVariants([]);
+          setImagesText('');
+          setVariantsText('');
+          setError(null);
+          setEditing({ name: '', base_price: 0, stock: 0, active: true });
+        }}
+        className="btn-primary"
+      >
         <Plus size={15} /> Add Product
       </button>
+      {listError && <p className="text-sm text-red-700">{listError}</p>}
 
       {editing && (
         <div className="border border-charcoal/15 bg-white p-6">
@@ -257,14 +382,9 @@ function Products() {
             <div className="sm:col-span-2">
               <label className="label-field">Image URLs (one per line)</label>
               <textarea
-                rows={2}
-                value={(editing.product_images ?? []).map((i) => i.url).join('\n')}
-                onChange={(e) =>
-                  setEditing((ed) => ({
-                    ...ed!,
-                    product_images: e.target.value.split('\n').filter(Boolean).map((url, i) => ({ id: ed?.id ?? '', product_id: ed?.id ?? '', url, alt_text: null, sort_order: i })),
-                  }))
-                }
+                rows={3}
+                value={imagesText}
+                onChange={(e) => setImagesText(e.target.value)}
                 className="input-field resize-none"
                 placeholder="https://..."
               />
@@ -272,25 +392,9 @@ function Products() {
             <div className="sm:col-span-2">
               <label className="label-field">Variants — "Name|type|price delta|stock" per line</label>
               <textarea
-                rows={2}
-                value={(editing.product_variants ?? []).map((v) => `${v.name}|${v.option_type}|${v.price_delta}|${v.stock}`).join('\n')}
-                onChange={(e) =>
-                  setEditing((ed) => ({
-                    ...ed!,
-                    product_variants: e.target.value.split('\n').filter(Boolean).map((line, i) => {
-                      const [name, option_type, price_delta, stock] = line.split('|');
-                      return {
-                        id: ed?.product_variants?.[i]?.id ?? crypto.randomUUID(),
-                        product_id: ed?.id ?? '',
-                        name: name?.trim() ?? '',
-                        option_type: option_type?.trim() || 'size',
-                        price_delta: Number(price_delta) || 0,
-                        stock: Number(stock) || 0,
-                        sort_order: i,
-                      };
-                    }),
-                  }))
-                }
+                rows={3}
+                value={variantsText}
+                onChange={(e) => setVariantsText(e.target.value)}
                 className="input-field resize-none"
                 placeholder={'Small|size|0|20\nMedium|size|0|30'}
               />
@@ -315,7 +419,24 @@ function Products() {
                 {formatINR(p.base_price)} · Stock {p.stock} · {p.customizable ? 'Customizable' : 'Standard'} · {p.active ? 'Active' : 'Archived'}
               </p>
             </div>
-            <button onClick={() => setEditing({ ...p })} className="text-[11px] uppercase tracking-widest2 text-charcoal/60 hover:text-bronze transition-colors">Edit</button>
+            <button
+              onClick={() => {
+                setError(null);
+                const sortedImages = (p.product_images ?? []).slice().sort((a, b) => a.sort_order - b.sort_order);
+                const sortedVariants = (p.product_variants ?? []).slice().sort((a, b) => a.sort_order - b.sort_order);
+                setOriginalVariants(sortedVariants);
+                setImagesText(sortedImages.map((i) => i.url).join('\n'));
+                setVariantsText(sortedVariants.map((v) => `${v.name}|${v.option_type}|${v.price_delta}|${v.stock}`).join('\n'));
+                setEditing({
+                  ...p,
+                  product_images: sortedImages,
+                  product_variants: sortedVariants,
+                });
+              }}
+              className="text-[11px] uppercase tracking-widest2 text-charcoal/60 hover:text-bronze transition-colors"
+            >
+              Edit
+            </button>
             <button onClick={() => archive(p)} className="text-[11px] uppercase tracking-widest2 text-charcoal/60 hover:text-bronze transition-colors">{p.active ? 'Archive' : 'Restore'}</button>
             <button onClick={() => deleteProduct(p)} aria-label="Delete product" className="text-charcoal/40 hover:text-red-700 transition-colors"><Trash2 size={15} /></button>
           </div>
@@ -331,9 +452,14 @@ function Orders() {
   const [orders, setOrders] = useState<Order[]>([]);
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [items, setItems] = useState<Record<string, OrderItem[]>>({});
+  const [orderError, setOrderError] = useState<string | null>(null);
 
   async function load() {
-    const { data } = await supabase.from('orders').select('*').order('created_at', { ascending: false });
+    const { data, error } = await supabase.from('orders').select('*').order('created_at', { ascending: false });
+    if (error) {
+      setOrderError(error.message);
+      return;
+    }
     setOrders((data ?? []) as Order[]);
   }
 
@@ -342,7 +468,11 @@ function Orders() {
   async function toggle(id: string) {
     setExpandedId((cur) => (cur === id ? null : id));
     if (!items[id]) {
-      const { data } = await supabase.from('order_items').select('*').eq('order_id', id);
+      const { data, error } = await supabase.from('order_items').select('*').eq('order_id', id);
+      if (error) {
+        setOrderError(error.message);
+        return;
+      }
       const hydrated = await Promise.all(
         ((data ?? []) as OrderItem[]).map(async (item) => {
           if (item.customization?.imagePaths?.length) {
@@ -363,12 +493,44 @@ function Orders() {
   }
 
   async function setStatus(order: Order, status: OrderStatus) {
-    await supabase.from('orders').update({ status }).eq('id', order.id);
+    setOrderError(null);
+    const { error } = await supabase.from('orders').update({ status }).eq('id', order.id);
+    if (error) {
+      setOrderError(error.message);
+      return;
+    }
+    load();
+  }
+
+  async function updateTracking(order: Order, trackingNumber: string) {
+    setOrderError(null);
+    const { error } = await supabase
+      .from('orders')
+      .update({ tracking_number: trackingNumber.trim() || null })
+      .eq('id', order.id);
+    if (error) {
+      setOrderError(error.message);
+      return;
+    }
+    load();
+  }
+
+  async function updateCodPaymentStatus(order: Order, paymentStatus: string) {
+    setOrderError(null);
+    const { error } = await supabase.rpc('admin_update_cod_payment_status', {
+      p_order_id: order.id,
+      p_payment_status: paymentStatus,
+    });
+    if (error) {
+      setOrderError(error.message);
+      return;
+    }
     load();
   }
 
   return (
     <div className="space-y-3">
+      {orderError && <p className="text-sm text-red-700">{orderError}</p>}
       {orders.length === 0 && <p className="text-sm text-charcoal/60">No orders yet.</p>}
       {orders.map((o) => (
         <div key={o.id} className="border border-charcoal/10 bg-white">
@@ -401,15 +563,40 @@ function Orders() {
                     onChange={(e) => setStatus(o, e.target.value as OrderStatus)}
                     className="input-field"
                   >
-                    {ORDER_STATUSES.map((s) => <option key={s} value={s}>{s}</option>)}
+                    {ORDER_STATUSES.map((s) => (
+                      <option
+                        key={s}
+                        value={s}
+                        disabled={
+                          (o.status === 'Refunded' && s !== 'Refunded') ||
+                          (Boolean(o.stock_released_at) && !['Cancelled', 'Refund Initiated', 'Refunded'].includes(s))
+                        }
+                      >
+                        {s}
+                      </option>
+                    ))}
                   </select>
                   <label className="label-field mt-4">Tracking Number</label>
                   <input
                     defaultValue={o.tracking_number ?? ''}
-                    onBlur={(e) => supabase.from('orders').update({ tracking_number: e.target.value || null }).eq('id', o.id)}
+                    onBlur={(e) => updateTracking(o, e.target.value)}
                     className="input-field"
                     placeholder="AWB / courier reference"
                   />
+                  {o.payment_method === 'cod' && (
+                    <div className="mt-4">
+                      <label className="label-field">COD Payment Status</label>
+                      <select
+                        value={o.payment_status}
+                        onChange={(e) => updateCodPaymentStatus(o, e.target.value)}
+                        className="input-field"
+                      >
+                        <option value="pending">Pending Collection</option>
+                        <option value="paid" disabled={o.status === 'Cancelled'}>Paid (Cash Collected)</option>
+                        <option value="refunded">Refunded</option>
+                      </select>
+                    </div>
+                  )}
                 </div>
               </div>
               <div className="mt-6 text-sm">
@@ -455,14 +642,26 @@ function Coupons() {
   const [error, setError] = useState<string | null>(null);
 
   async function load() {
-    const { data } = await supabase.from('coupons').select('*').order('created_at', { ascending: false });
+    const { data, error: err } = await supabase.from('coupons').select('*').order('created_at', { ascending: false });
+    if (err) setError(err.message);
     setCoupons((data ?? []) as Coupon[]);
   }
 
   useEffect(() => { load(); }, []);
 
   async function create() {
-    if (!form.code.trim()) return;
+    if (!form.code.trim()) {
+      setError('Coupon code is required.');
+      return;
+    }
+    if (form.discount_value <= 0 || (form.discount_type === 'percent' && form.discount_value > 100)) {
+      setError('Enter a valid discount value (1-100% for percent, > 0 for fixed).');
+      return;
+    }
+    if (form.min_order_value < 0) {
+      setError('Minimum order value cannot be negative.');
+      return;
+    }
     const { error: err } = await supabase.from('coupons').insert({
       code: form.code.trim().toUpperCase(),
       discount_type: form.discount_type,
@@ -479,7 +678,11 @@ function Coupons() {
   }
 
   async function toggle(c: Coupon) {
-    await supabase.from('coupons').update({ active: !c.active }).eq('id', c.id);
+    const { error: err } = await supabase.from('coupons').update({ active: !c.active }).eq('id', c.id);
+    if (err) {
+      setError(err.message);
+      return;
+    }
     load();
   }
 
@@ -526,12 +729,16 @@ function Moderation() {
   const [reviews, setReviews] = useState<Review[]>([]);
   const [testimonials, setTestimonials] = useState<Testimonial[]>([]);
   const [tForm, setTForm] = useState({ author_name: '', location: '', rating: 5, content: '' });
+  const [error, setError] = useState<string | null>(null);
 
   async function load() {
-    const [{ data: r }, { data: t }] = await Promise.all([
+    const [{ data: r, error: rErr }, { data: t, error: tErr }] = await Promise.all([
       supabase.from('reviews').select('*').order('created_at', { ascending: false }),
       supabase.from('testimonials').select('*').order('created_at', { ascending: false }),
     ]);
+    if (rErr || tErr) {
+      setError(rErr?.message ?? tErr?.message ?? 'Could not load reviews.');
+    }
     setReviews((r ?? []) as Review[]);
     setTestimonials((t ?? []) as Testimonial[]);
   }
@@ -539,24 +746,42 @@ function Moderation() {
   useEffect(() => { load(); }, []);
 
   async function setReviewApproved(r: Review, approved: boolean) {
-    await supabase.from('reviews').update({ approved }).eq('id', r.id);
+    setError(null);
+    const { error: err } = await supabase.from('reviews').update({ approved }).eq('id', r.id);
+    if (err) {
+      setError(err.message);
+      return;
+    }
     load();
   }
 
   async function setTestimonialApproved(t: Testimonial, approved: boolean) {
-    await supabase.from('testimonials').update({ approved }).eq('id', t.id);
+    setError(null);
+    const { error: err } = await supabase.from('testimonials').update({ approved }).eq('id', t.id);
+    if (err) {
+      setError(err.message);
+      return;
+    }
     load();
   }
 
   async function addTestimonial() {
     if (!tForm.author_name.trim() || !tForm.content.trim()) return;
-    await supabase.from('testimonials').insert({ ...tForm, approved: true, location: tForm.location || null });
+    setError(null);
+    const { error: err } = await supabase
+      .from('testimonials')
+      .insert({ ...tForm, approved: true, location: tForm.location || null });
+    if (err) {
+      setError(err.message);
+      return;
+    }
     setTForm({ author_name: '', location: '', rating: 5, content: '' });
     load();
   }
 
   return (
     <div className="space-y-10">
+      {error && <p className="text-sm text-red-700">{error}</p>}
       <section>
         <h2 className="font-serif text-xl mb-5">Product Reviews</h2>
         {reviews.length === 0 ? (

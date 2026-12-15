@@ -108,6 +108,8 @@ export type Order = {
   payment_status: string;
   payment_reference: string | null;
   tracking_number: string | null;
+  stock_released_at?: string | null;
+  reservation_expires_at?: string | null;
   created_at: string;
   order_items?: OrderItem[];
 };
@@ -131,6 +133,10 @@ export type Coupon = {
   discount_value: number;
   min_order_value: number;
   active: boolean;
+  expires_at?: string | null;
+  max_uses?: number | null;
+  used_count?: number;
+  first_order_only?: boolean;
 };
 
 export type WishlistItem = {

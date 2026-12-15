@@ -62,9 +62,12 @@ export async function fetchProducts(options?: {
   maxPrice?: number;
   inStockOnly?: boolean;
 }): Promise<Product[]> {
+  const categorySelect = options?.categorySlug
+    ? 'categories!inner(id, slug, name)'
+    : 'categories(id, slug, name)';
   let query = supabase
     .from('products')
-    .select('*, product_images(*), product_variants(*), categories(id, slug, name)')
+    .select(`*, product_images(*), product_variants(*), ${categorySelect}`)
     .eq('active', true);
 
   if (options?.categorySlug) query = query.eq('categories.slug', options.categorySlug);
@@ -87,7 +90,7 @@ export async function fetchProducts(options?: {
 
   const { data, error } = await query;
   if (error) throw error;
-  let products = (data || []) as Product[];
+  let products = (data || []) as unknown as Product[];
   if (options?.inStockOnly) products = products.filter((p) => p.stock > 0);
   return products;
 }

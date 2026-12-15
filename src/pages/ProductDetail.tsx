@@ -4,7 +4,6 @@ import { Heart, Star, Check, ChevronRight, Truck, RotateCcw, ShieldCheck } from 
 import { fetchProductBySlug, fetchProducts } from '@/lib/services';
 import { useCart } from '@/lib/cart';
 import { useWishlist } from '@/lib/wishlist';
-import { useAuth } from '@/lib/auth';
 import { formatINR } from '@/lib/utils';
 import { ProductCard } from '@/components/ProductCard';
 import { RecentlyViewed, pushRecentlyViewed } from './RecentlyViewed';
@@ -14,7 +13,6 @@ import type { Product, ProductVariant } from '@/types';
 export function ProductDetail() {
   const { slug } = useParams<{ slug: string }>();
   const navigate = useNavigate();
-  const { user } = useAuth();
   const { addToCart } = useCart();
   const { toggleWishlist, isInWishlist } = useWishlist();
 
@@ -32,6 +30,12 @@ export function ProductDetail() {
     if (!slug) return;
     setLoading(true);
     setProduct(null);
+    setRelated([]);
+    setActiveImage(0);
+    setVariant(null);
+    setQuantity(1);
+    setAdded(false);
+    setError(null);
     window.scrollTo(0, 0);
     (async () => {
       try {
@@ -53,7 +57,10 @@ export function ProductDetail() {
   }, [slug]);
 
   const images = product?.product_images?.slice().sort((a, b) => a.sort_order - b.sort_order) ?? [];
-  const variants = product?.product_variants?.slice().sort((a, b) => a.sort_order - b.sort_order) ?? [];
+  const variants = useMemo(
+    () => product?.product_variants?.slice().sort((a, b) => a.sort_order - b.sort_order) ?? [],
+    [product]
+  );
   const variantGroups = useMemo(() => {
     const groups: Record<string, ProductVariant[]> = {};
     variants.forEach((v) => {
@@ -91,6 +98,10 @@ export function ProductDetail() {
   const effectiveStock = variant ? variant.stock : product.stock;
 
   async function handleAdd() {
+    if (variants.length > 0 && !variant) {
+      setError('Please select an option above before adding to cart.');
+      return;
+    }
     setAdding(true);
     setError(null);
     setAdded(false);
@@ -98,12 +109,13 @@ export function ProductDetail() {
       await addToCart(product!, variant, quantity, null, unitPrice);
       setAdded(true);
       setTimeout(() => setAdded(false), 3000);
-    } catch (err: any) {
-      if (err?.message?.includes('sign in')) {
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : '';
+      if (msg.includes('sign in')) {
         navigate('/login?next=' + encodeURIComponent(`/product/${product!.slug}`));
         return;
       }
-      setError(err?.message ?? 'Could not add to cart.');
+      setError(msg || 'Could not add to cart.');
     } finally {
       setAdding(false);
     }
@@ -112,12 +124,13 @@ export function ProductDetail() {
   async function handleWishlist() {
     try {
       await toggleWishlist(product!.id);
-    } catch (err: any) {
-      if (err?.message?.includes('sign in')) {
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : '';
+      if (msg.includes('sign in')) {
         navigate('/login?next=' + encodeURIComponent(`/product/${product!.slug}`));
         return;
       }
-      setError(err?.message ?? 'Could not update wishlist.');
+      setError(msg || 'Could not update wishlist.');
     }
   }
 
@@ -197,64 +210,39 @@ export function ProductDetail() {
             </div>
             <p className="mt-1 text-xs text-charcoal/50">Inclusive of all taxes</p>
 
-            {variantGroups.color && (
-              <div className="mt-7">
-                <h3 className="label-field">Colour</h3>
-                <div className="flex flex-wrap gap-2">
-                  {variantGroups.color.map((v) => (
-                    <button
-                      key={v.id}
-                      onClick={() => setVariant(v)}
-                      className={`border px-4 py-2 text-sm transition-colors ${
-                        variant?.id === v.id ? 'border-bronze text-bronze' : 'border-charcoal/20 text-charcoal/70 hover:border-charcoal'
-                      }`}
-                    >
-                      {v.name}
-                    </button>
-                  ))}
+            {Object.entries(variantGroups).map(([type, opts]) => {
+              const label =
+                type === 'colour' || type === 'color'
+                  ? 'Colour'
+                  : type.charAt(0).toUpperCase() + type.slice(1);
+              return (
+                <div key={type} className="mt-6">
+                  <h3 className="label-field">{label}</h3>
+                  <div className="flex flex-wrap gap-2">
+                    {opts.map((v) => (
+                      <button
+                        key={v.id}
+                        onClick={() => {
+                          setVariant(v);
+                          setError(null);
+                        }}
+                        disabled={v.stock === 0}
+                        className={`min-w-12 border px-4 py-2 text-sm transition-colors disabled:opacity-40 disabled:line-through ${
+                          variant?.id === v.id
+                            ? 'border-bronze text-bronze'
+                            : 'border-charcoal/20 text-charcoal/70 hover:border-charcoal'
+                        }`}
+                      >
+                        {v.name}
+                        {v.price_delta > 0 && (
+                          <span className="ml-1 text-[10px] text-charcoal/40">+{formatINR(v.price_delta)}</span>
+                        )}
+                      </button>
+                    ))}
+                  </div>
                 </div>
-              </div>
-            )}
-
-            {variantGroups.size && (
-              <div className="mt-6">
-                <h3 className="label-field">Size</h3>
-                <div className="flex flex-wrap gap-2">
-                  {variantGroups.size.map((v) => (
-                    <button
-                      key={v.id}
-                      onClick={() => setVariant(v)}
-                      className={`min-w-12 border px-4 py-2 text-sm transition-colors ${
-                        variant?.id === v.id ? 'border-bronze text-bronze' : 'border-charcoal/20 text-charcoal/70 hover:border-charcoal'
-                      }`}
-                    >
-                      {v.name}
-                      {v.price_delta > 0 && <span className="ml-1 text-[10px] text-charcoal/40">+{formatINR(v.price_delta)}</span>}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            {variantGroups.capacity && (
-              <div className="mt-6">
-                <h3 className="label-field">Capacity</h3>
-                <div className="flex flex-wrap gap-2">
-                  {variantGroups.capacity.map((v) => (
-                    <button
-                      key={v.id}
-                      onClick={() => setVariant(v)}
-                      className={`border px-4 py-2 text-sm transition-colors ${
-                        variant?.id === v.id ? 'border-bronze text-bronze' : 'border-charcoal/20 text-charcoal/70 hover:border-charcoal'
-                      }`}
-                    >
-                      {v.name}
-                      {v.price_delta > 0 && <span className="ml-1 text-[10px] text-charcoal/40">+{formatINR(v.price_delta)}</span>}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
+              );
+            })}
 
             <div className="mt-7 flex items-center gap-5">
               <div className="flex items-center border border-charcoal/20">

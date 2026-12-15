@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react';
 import { supabase } from './supabase';
 import { useAuth } from './auth';
 import { resolveDesignImageUrls } from './services';
@@ -28,28 +28,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
   const [items, setItems] = useState<CartItem[]>([]);
   const [loading, setLoading] = useState(true);
 
-  useEffect(() => {
-    if (!user) {
-      setItems([]);
-      setLoading(false);
-      return;
-    }
-    setLoading(true);
-    loadCart();
-    const channel = supabase
-      .channel(`cart-${user.id}`)
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'cart_items', filter: `user_id=eq.${user.id}` },
-        () => loadCart()
-      )
-      .subscribe();
-    return () => {
-      supabase.removeChannel(channel);
-    };
-  }, [user]);
-
-  async function loadCart() {
+  const loadCart = useCallback(async () => {
     if (!user) return;
     const { data, error } = await supabase
       .from('cart_items')
@@ -97,7 +76,28 @@ export function CartProvider({ children }: { children: ReactNode }) {
       setItems(hydrated);
     }
     setLoading(false);
-  }
+  }, [user]);
+
+  useEffect(() => {
+    if (!user) {
+      setItems([]);
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
+    loadCart();
+    const channel = supabase
+      .channel(`cart-${user.id}`)
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'cart_items', filter: `user_id=eq.${user.id}` },
+        () => loadCart()
+      )
+      .subscribe();
+    return () => {
+      supabase.removeChannel(channel);
+    };
+  }, [user, loadCart]);
 
   async function addToCart(
     product: Product,
@@ -107,6 +107,31 @@ export function CartProvider({ children }: { children: ReactNode }) {
     unitPrice: number
   ) {
     if (!user) throw new Error('Please sign in to add items to your cart.');
+    const availableStock = variant ? variant.stock : product.stock;
+    if (!customization) {
+      const existing = items.find(
+        (i) =>
+          i.product_id === product.id &&
+          (i.variant_id ?? null) === (variant?.id ?? null) &&
+          !i.customization
+      );
+      if (existing) {
+        const nextQty = existing.quantity + quantity;
+        if (nextQty > availableStock) {
+          throw new Error('Requested quantity exceeds available stock.');
+        }
+        const { error } = await supabase
+          .from('cart_items')
+          .update({ quantity: nextQty })
+          .eq('id', existing.id);
+        if (error) throw error;
+        await loadCart();
+        return;
+      }
+    }
+    if (quantity > availableStock) {
+      throw new Error('Requested quantity exceeds available stock.');
+    }
     const { error } = await supabase.from('cart_items').insert({
       user_id: user.id,
       product_id: product.id,

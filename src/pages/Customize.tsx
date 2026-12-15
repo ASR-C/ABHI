@@ -66,8 +66,8 @@ export function Customize() {
         const { path, url } = await uploadDesignImage(file);
         setImageUrls((prev) => [...prev, url]);
         setImagePaths((prev) => [...prev, path]);
-      } catch (err: any) {
-        setUploadError(err?.message ?? 'Upload failed. Please try again.');
+      } catch (err: unknown) {
+        setUploadError(err instanceof Error ? err.message : 'Upload failed. Please try again.');
         break;
       }
     }
@@ -81,6 +81,10 @@ export function Customize() {
 
   async function handleAddToCart() {
     if (!product) return;
+    if ((product.product_variants?.length ?? 0) > 0 && !variant) {
+      setError('Please select an option before adding to cart.');
+      return;
+    }
     setAdding(true);
     setError(null);
     setAdded(false);
@@ -97,12 +101,13 @@ export function Customize() {
       await addToCart(product, variant, quantity, customization, product.base_price + (variant?.price_delta ?? 0));
       setAdded(true);
       setTimeout(() => navigate('/cart'), 900);
-    } catch (err: any) {
-      if (err?.message?.includes('sign in')) {
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : '';
+      if (msg.includes('sign in')) {
         navigate('/login?next=' + encodeURIComponent(`/customize/${product.slug}`));
         return;
       }
-      setError(err?.message ?? 'Could not add to cart.');
+      setError(msg || 'Could not add to cart.');
     } finally {
       setAdding(false);
     }

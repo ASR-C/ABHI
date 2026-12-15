@@ -10,7 +10,7 @@ import type { Order } from '@/types';
 export function OrderConfirmation() {
   const { orderNumber } = useParams<{ orderNumber: string }>();
   const [params, setParams] = useSearchParams();
-  const { user } = useAuth();
+  const { user, loading: authLoading } = useAuth();
   const [order, setOrder] = useState<Order | null>(null);
   const [loading, setLoading] = useState(true);
   const [paying, setPaying] = useState(false);
@@ -18,16 +18,26 @@ export function OrderConfirmation() {
   const [paymentError, setPaymentError] = useState<string | null>(null);
 
   const loadOrder = useCallback(async () => {
-    if (!user || !orderNumber) return;
-    const { data } = await supabase
-      .from('orders')
-      .select('*, order_items(*)')
-      .eq('order_number', orderNumber)
-      .eq('user_id', user.id)
-      .maybeSingle();
-    setOrder(data as Order | null);
-    setLoading(false);
-  }, [user, orderNumber]);
+    if (authLoading) return;
+    if (!user || !orderNumber) {
+      setOrder(null);
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
+    try {
+      const { data, error } = await supabase
+        .from('orders')
+        .select('*, order_items(*)')
+        .eq('order_number', orderNumber)
+        .eq('user_id', user.id)
+        .maybeSingle();
+      if (error) console.error('Failed to load order', error);
+      setOrder((data as Order | null) ?? null);
+    } finally {
+      setLoading(false);
+    }
+  }, [authLoading, user, orderNumber]);
 
   useEffect(() => {
     loadOrder();
@@ -83,8 +93,23 @@ export function OrderConfirmation() {
     }
   }
 
-  if (loading) {
+  if (loading || authLoading) {
     return <div className="container-page py-16"><div className="h-64 animate-pulse bg-beige" /></div>;
+  }
+
+  if (!user) {
+    return (
+      <div className="container-page py-24 text-center">
+        <h1 className="font-serif text-3xl">Order Confirmation</h1>
+        <p className="mt-3 text-sm text-charcoal/60">Sign in to view your order details.</p>
+        <Link
+          to={`/login?next=${encodeURIComponent(`/order-confirmation/${orderNumber ?? ''}`)}`}
+          className="btn-primary mt-8"
+        >
+          Sign In
+        </Link>
+      </div>
+    );
   }
 
   const paymentPending = params.get('payment') === 'pending-gateway';

@@ -21,37 +21,61 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    supabase.auth.getSession().then(({ data }) => {
-      setSession(data.session);
-    });
+    let active = true;
+
+    async function resolveAdmin(userId: string): Promise<boolean> {
+      const { data, error } = await supabase
+        .from('profiles')
+        .select('is_admin')
+        .eq('id', userId)
+        .maybeSingle();
+      if (error) {
+        console.error('Failed to load profile role', error);
+        return false;
+      }
+      return Boolean(data?.is_admin);
+    }
+
+    async function init() {
+      try {
+        const { data } = await supabase.auth.getSession();
+        if (!active) return;
+        const initialSession = data.session;
+        setSession(initialSession);
+        if (initialSession?.user) {
+          const admin = await resolveAdmin(initialSession.user.id);
+          if (active) setIsAdmin(admin);
+        } else {
+          setIsAdmin(false);
+        }
+      } catch (err) {
+        console.error('Auth initialization failed', err);
+        if (active) setIsAdmin(false);
+      } finally {
+        if (active) setLoading(false);
+      }
+    }
+
+    init();
 
     const {
       data: { subscription },
     } = supabase.auth.onAuthStateChange((_event, newSession) => {
       setSession(newSession);
-    });
-
-    return () => subscription.unsubscribe();
-  }, []);
-
-  useEffect(() => {
-    let cancelled = false;
-    (async () => {
-      if (!session?.user) {
-        if (!cancelled) setIsAdmin(false);
+      if (!newSession?.user) {
+        setIsAdmin(false);
         return;
       }
-      const { data } = await supabase
-        .from('profiles')
-        .select('is_admin')
-        .eq('id', session.user.id)
-        .maybeSingle();
-      if (!cancelled) setIsAdmin(Boolean(data?.is_admin));
-    })();
+      resolveAdmin(newSession.user.id).then((admin) => {
+        if (active) setIsAdmin(admin);
+      });
+    });
+
     return () => {
-      cancelled = true;
+      active = false;
+      subscription.unsubscribe();
     };
-  }, [session]);
+  }, []);
 
   async function signIn(email: string, password: string) {
     const { error } = await supabase.auth.signInWithPassword({ email, password });

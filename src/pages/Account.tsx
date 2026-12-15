@@ -1,11 +1,11 @@
 import { useEffect, useState } from 'react';
 import { Link, Navigate } from 'react-router-dom';
-import { LogOut, Package, Heart, MapPin, User as UserIcon, Loader2 } from 'lucide-react';
+import { LogOut, Package, Heart, MapPin, User as UserIcon } from 'lucide-react';
 import { useAuth } from '@/lib/auth';
 import { supabase } from '@/lib/supabase';
 import { fetchWishlistProducts } from '@/lib/wishlist';
 import { ProductCard } from '@/components/ProductCard';
-import { formatINR } from '@/lib/utils';
+import { formatINR, isValidIndianMobile } from '@/lib/utils';
 import type { Address, Order, Profile, Product } from '@/types';
 
 export function Account() {
@@ -17,21 +17,32 @@ export function Account() {
   const [loading, setLoading] = useState(true);
   const [savingProfile, setSavingProfile] = useState(false);
   const [savedMsg, setSavedMsg] = useState(false);
+  const [profileError, setProfileError] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!user) return;
     (async () => {
-      const [p, o, a, w] = await Promise.all([
-        supabase.from('profiles').select('*').eq('id', user.id).maybeSingle(),
-        supabase.from('orders').select('*').eq('user_id', user.id).order('created_at', { ascending: false }),
-        supabase.from('addresses').select('*').eq('user_id', user.id),
-        fetchWishlistProducts(user.id),
-      ]);
-      if (p.data) setProfile(p.data);
-      if (o.data) setOrders(o.data);
-      if (a.data) setAddresses(a.data);
-      setWishlist(w);
-      setLoading(false);
+      try {
+        const [p, o, a, w] = await Promise.all([
+          supabase.from('profiles').select('*').eq('id', user.id).maybeSingle(),
+          supabase.from('orders').select('*').eq('user_id', user.id).order('created_at', { ascending: false }),
+          supabase.from('addresses').select('*').eq('user_id', user.id),
+          fetchWishlistProducts(user.id),
+        ]);
+        if (p.error || o.error || a.error) {
+          setLoadError('Some account details could not be loaded. Please refresh.');
+        }
+        if (p.data) setProfile(p.data);
+        if (o.data) setOrders(o.data);
+        if (a.data) setAddresses(a.data);
+        setWishlist(w);
+      } catch (err) {
+        console.error(err);
+        setLoadError('Could not load account details.');
+      } finally {
+        setLoading(false);
+      }
     })();
   }, [user]);
 
@@ -44,9 +55,22 @@ export function Account() {
   async function saveProfile(e: React.FormEvent) {
     e.preventDefault();
     if (!profile) return;
+    setProfileError(null);
+    const trimmedPhone = profile.phone?.trim() || null;
+    if (trimmedPhone && !isValidIndianMobile(trimmedPhone)) {
+      setProfileError('Please enter a valid 10-digit Indian mobile number.');
+      return;
+    }
     setSavingProfile(true);
-    await supabase.from('profiles').update({ full_name: profile.full_name, phone: profile.phone }).eq('id', user!.id);
+    const { error } = await supabase
+      .from('profiles')
+      .update({ full_name: profile.full_name.trim(), phone: trimmedPhone })
+      .eq('id', user!.id);
     setSavingProfile(false);
+    if (error) {
+      setProfileError(error.message);
+      return;
+    }
     setSavedMsg(true);
     setTimeout(() => setSavedMsg(false), 2500);
   }
@@ -121,7 +145,9 @@ export function Account() {
                   {savingProfile ? 'Saving...' : 'Save Changes'}
                 </button>
                 {savedMsg && <p className="self-center text-sm text-green-800">Profile saved.</p>}
+                {profileError && <p className="sm:col-span-2 text-sm text-red-700">{profileError}</p>}
               </form>
+              {loadError && <p className="mt-4 text-sm text-red-700">{loadError}</p>}
             </section>
 
             {/* Orders */}
@@ -134,7 +160,15 @@ export function Account() {
               ) : (
                 <div className="space-y-3">
                   {orders.map((o) => (
-                    <OrderRow key={o.id} order={o} />
+                    <OrderRow
+                      key={o.id}
+                      order={o}
+                      onCancelled={(orderId) =>
+                        setOrders((prev) =>
+                          prev.map((row) => (row.id === orderId ? { ...row, status: 'Cancelled' } : row))
+                        )
+                      }
+                    />
                   ))}
                 </div>
               )}
@@ -181,23 +215,45 @@ export function Account() {
   );
 }
 
-function OrderRow({ order }: { order: Order }) {
+function OrderRow({ order, onCancelled }: { order: Order; onCancelled: (orderId: string) => void }) {
   const [expanded, setExpanded] = useState(false);
-  const [items, setItems] = useState<Order['order_items']>([]);
+  const [items, setItems] = useState<Order['order_items'] | null>(null);
+  const [loadingItems, setLoadingItems] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
+  const [rowError, setRowError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!expanded || items) return;
+    if (!expanded || items !== null) return;
+    let active = true;
+    setLoadingItems(true);
+    setRowError(null);
     (async () => {
-      const { data } = await supabase.from('order_items').select('*').eq('order_id', order.id);
-      setItems(data ?? []);
+      const { data, error } = await supabase.from('order_items').select('*').eq('order_id', order.id);
+      if (!active) return;
+      if (error) {
+        setRowError('Could not load order items.');
+      } else {
+        setItems(data ?? []);
+      }
+      setLoadingItems(false);
     })();
-  }, [expanded, order.id]);
+    return () => {
+      active = false;
+    };
+  }, [expanded, order.id, items]);
 
   const cancelled = ['Cancelled', 'Refunded'].includes(order.status);
 
   async function cancelOrder() {
-    await supabase.from('orders').update({ status: 'Cancelled' }).eq('id', order.id);
-    window.location.reload();
+    setCancelling(true);
+    setRowError(null);
+    const { error } = await supabase.from('orders').update({ status: 'Cancelled' }).eq('id', order.id);
+    setCancelling(false);
+    if (error) {
+      setRowError(error.message);
+      return;
+    }
+    onCancelled(order.id);
   }
 
   return (
@@ -217,24 +273,29 @@ function OrderRow({ order }: { order: Order }) {
       </button>
       {expanded && (
         <div className="border-t border-charcoal/10 px-5 py-4 text-sm">
-          {(items ?? []).map((item) => (
-            <div key={item!.id} className="flex items-center justify-between gap-4 py-1.5">
-              <div>
-                <p>{item!.product_name}{item!.variant_name ? ` · ${item!.variant_name}` : ''}</p>
-                <p className="text-xs text-charcoal/50">Qty {item!.quantity}{item!.customization ? ' · Customized' : ''}</p>
+          {loadingItems ? (
+            <p className="text-xs text-charcoal/50">Loading items...</p>
+          ) : (
+            (items ?? []).map((item) => (
+              <div key={item.id} className="flex items-center justify-between gap-4 py-1.5">
+                <div>
+                  <p>{item.product_name}{item.variant_name ? ` · ${item.variant_name}` : ''}</p>
+                  <p className="text-xs text-charcoal/50">Qty {item.quantity}{item.customization ? ' · Customized' : ''}</p>
+                </div>
+                <p>{formatINR(item.unit_price * item.quantity)}</p>
               </div>
-              <p>{formatINR(item!.unit_price * item!.quantity)}</p>
-            </div>
-          ))}
+            ))
+          )}
           <p className="mt-3 text-xs text-charcoal/50">
             Payment: {order.payment_method === 'cod' ? 'Cash on Delivery' : 'UPI / Card'} · {order.payment_status}
           </p>
           {order.tracking_number && (
             <p className="mt-1 text-xs text-charcoal/50">Tracking: {order.tracking_number}</p>
           )}
+          {rowError && <p className="mt-2 text-xs text-red-700">{rowError}</p>}
           {order.status === 'Pending' && order.payment_status !== 'paid' && (
-            <button onClick={cancelOrder} className="mt-3 text-xs text-red-700 hover:underline">
-              Cancel this order
+            <button onClick={cancelOrder} disabled={cancelling} className="mt-3 text-xs text-red-700 hover:underline disabled:opacity-50">
+              {cancelling ? 'Cancelling...' : 'Cancel this order'}
             </button>
           )}
         </div>

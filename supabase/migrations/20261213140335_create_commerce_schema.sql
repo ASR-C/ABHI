@@ -155,9 +155,18 @@ CREATE TABLE IF NOT EXISTS coupons (
   discount_value numeric(10,2) NOT NULL CHECK (discount_value >= 0),
   min_order_value numeric(10,2) NOT NULL DEFAULT 0 CHECK (min_order_value >= 0),
   active boolean NOT NULL DEFAULT true,
+  expires_at timestamptz,
+  max_uses int CHECK (max_uses IS NULL OR max_uses > 0),
+  used_count int NOT NULL DEFAULT 0 CHECK (used_count >= 0),
+  first_order_only boolean NOT NULL DEFAULT false,
   created_at timestamptz NOT NULL DEFAULT now(),
   CONSTRAINT coupons_percent_max CHECK (discount_type <> 'percent' OR discount_value <= 100)
 );
+
+ALTER TABLE public.coupons ADD COLUMN IF NOT EXISTS expires_at timestamptz;
+ALTER TABLE public.coupons ADD COLUMN IF NOT EXISTS max_uses int;
+ALTER TABLE public.coupons ADD COLUMN IF NOT EXISTS used_count int NOT NULL DEFAULT 0;
+ALTER TABLE public.coupons ADD COLUMN IF NOT EXISTS first_order_only boolean NOT NULL DEFAULT false;
 
 CREATE TABLE IF NOT EXISTS reviews (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -356,6 +365,8 @@ AS $$
 DECLARE
   v_base_price numeric(10,2);
   v_active boolean;
+  v_product_stock int;
+  v_variant_stock int;
   v_price_delta numeric(10,2) := 0;
 BEGIN
   IF TG_OP = 'UPDATE' AND current_user IN ('anon', 'authenticated') THEN
@@ -364,8 +375,16 @@ BEGIN
     END IF;
   END IF;
 
-  SELECT base_price, active
-    INTO v_base_price, v_active
+  IF NEW.quantity < 1 OR NEW.quantity > 100 THEN
+    RAISE EXCEPTION 'Quantity must be between 1 and 100';
+  END IF;
+
+  IF NEW.customization IS NOT NULL AND pg_column_size(NEW.customization) > 16384 THEN
+    RAISE EXCEPTION 'Customization payload exceeds maximum size';
+  END IF;
+
+  SELECT base_price, active, stock
+    INTO v_base_price, v_active, v_product_stock
   FROM public.products
   WHERE id = NEW.product_id;
 
@@ -374,14 +393,20 @@ BEGIN
   END IF;
 
   IF NEW.variant_id IS NOT NULL THEN
-    SELECT price_delta
-      INTO v_price_delta
+    SELECT price_delta, stock
+      INTO v_price_delta, v_variant_stock
     FROM public.product_variants
     WHERE id = NEW.variant_id AND product_id = NEW.product_id;
 
     IF NOT FOUND THEN
       RAISE EXCEPTION 'Invalid product variant';
     END IF;
+
+    IF NEW.quantity > v_variant_stock THEN
+      RAISE EXCEPTION 'Requested quantity exceeds available stock';
+    END IF;
+  ELSIF NEW.quantity > v_product_stock THEN
+    RAISE EXCEPTION 'Requested quantity exceeds available stock';
   END IF;
 
   NEW.unit_price := GREATEST(0, v_base_price + COALESCE(v_price_delta, 0));
@@ -483,6 +508,15 @@ BEGIN
       IF NOT (OLD.status = 'Pending' AND OLD.payment_status <> 'paid' AND NEW.status = 'Cancelled') THEN
         RAISE EXCEPTION 'Unauthorized order status change';
       END IF;
+    ELSE
+      IF OLD.status = 'Refunded' AND NEW.status IS DISTINCT FROM OLD.status THEN
+        RAISE EXCEPTION 'Cannot change status of a refunded order';
+      END IF;
+      IF OLD.stock_released_at IS NOT NULL
+         AND NEW.status IS DISTINCT FROM OLD.status
+         AND NEW.status NOT IN ('Cancelled', 'Refund Initiated', 'Refunded') THEN
+        RAISE EXCEPTION 'Cannot reactivate order after reserved inventory has been released';
+      END IF;
     END IF;
   END IF;
 
@@ -504,16 +538,24 @@ SET search_path = public
 AS $$
 DECLARE
   v_item record;
+  v_coupon_code text;
 BEGIN
   UPDATE public.orders
   SET stock_released_at = now(),
       reservation_expires_at = NULL
   WHERE id = p_order_id
     AND stock_released_at IS NULL
-    AND payment_status <> 'paid';
+    AND payment_status <> 'paid'
+  RETURNING coupon_code INTO v_coupon_code;
 
   IF NOT FOUND THEN
     RETURN false;
+  END IF;
+
+  IF v_coupon_code IS NOT NULL THEN
+    UPDATE public.coupons
+    SET used_count = GREATEST(0, used_count - 1)
+    WHERE upper(code) = upper(v_coupon_code);
   END IF;
 
   FOR v_item IN
@@ -533,6 +575,50 @@ BEGIN
   END LOOP;
 
   RETURN true;
+END;
+$$;
+
+-- Admin-only RPC to reconcile Cash on Delivery payment status (pending / paid / refunded).
+CREATE OR REPLACE FUNCTION public.admin_update_cod_payment_status(
+  p_order_id uuid,
+  p_payment_status text
+)
+RETURNS void
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_order public.orders%ROWTYPE;
+BEGIN
+  IF NOT public.is_admin() THEN
+    RAISE EXCEPTION 'Admin access required';
+  END IF;
+
+  IF p_payment_status NOT IN ('pending', 'paid', 'refunded') THEN
+    RAISE EXCEPTION 'Invalid COD payment status';
+  END IF;
+
+  SELECT * INTO v_order
+  FROM public.orders
+  WHERE id = p_order_id
+  FOR UPDATE;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Order not found';
+  END IF;
+
+  IF v_order.payment_method <> 'cod' THEN
+    RAISE EXCEPTION 'Only Cash on Delivery payment status can be updated manually';
+  END IF;
+
+  IF v_order.status = 'Cancelled' AND p_payment_status = 'paid' THEN
+    RAISE EXCEPTION 'Cannot mark a cancelled order as paid';
+  END IF;
+
+  UPDATE public.orders
+  SET payment_status = p_payment_status
+  WHERE id = p_order_id;
 END;
 $$;
 
@@ -878,10 +964,25 @@ BEGIN
   IF v_coupon_code IS NOT NULL THEN
     SELECT * INTO v_coupon
     FROM public.coupons c
-    WHERE upper(c.code) = v_coupon_code AND c.active = true;
+    WHERE upper(c.code) = v_coupon_code AND c.active = true
+    FOR UPDATE;
 
     IF NOT FOUND THEN
       RAISE EXCEPTION 'Invalid or inactive coupon code';
+    END IF;
+
+    IF v_coupon.expires_at IS NOT NULL AND v_coupon.expires_at <= now() THEN
+      RAISE EXCEPTION 'Coupon % has expired', v_coupon.code;
+    END IF;
+
+    IF v_coupon.max_uses IS NOT NULL AND v_coupon.used_count >= v_coupon.max_uses THEN
+      RAISE EXCEPTION 'Coupon % usage limit has been reached', v_coupon.code;
+    END IF;
+
+    IF v_coupon.first_order_only AND EXISTS (
+      SELECT 1 FROM public.orders o WHERE o.user_id = v_user_id AND o.status <> 'Cancelled'
+    ) THEN
+      RAISE EXCEPTION 'Coupon % is valid on your first order only', v_coupon.code;
     END IF;
 
     IF v_subtotal < v_coupon.min_order_value THEN
@@ -895,6 +996,10 @@ BEGIN
       v_discount := v_coupon.discount_value;
     END IF;
     v_discount := LEAST(v_discount, v_subtotal);
+
+    UPDATE public.coupons
+    SET used_count = used_count + 1
+    WHERE id = v_coupon.id;
   END IF;
 
   v_after_discount := v_subtotal - v_discount;
@@ -1058,9 +1163,11 @@ CREATE POLICY "Authenticated read product variants" ON product_variants FOR SELE
 
 DROP POLICY IF EXISTS "Public read coupons" ON coupons;
 DROP POLICY IF EXISTS "Anon read active coupons" ON coupons;
-CREATE POLICY "Anon read active coupons" ON coupons FOR SELECT TO anon USING (active = true);
+CREATE POLICY "Anon read active coupons" ON coupons FOR SELECT TO anon
+  USING (active = true AND (expires_at IS NULL OR expires_at > now()));
 DROP POLICY IF EXISTS "Authenticated read coupons" ON coupons;
-CREATE POLICY "Authenticated read coupons" ON coupons FOR SELECT TO authenticated USING (active = true OR public.is_admin());
+CREATE POLICY "Authenticated read coupons" ON coupons FOR SELECT TO authenticated
+  USING ((active = true AND (expires_at IS NULL OR expires_at > now())) OR public.is_admin());
 
 DROP POLICY IF EXISTS "Public read faqs" ON faqs;
 CREATE POLICY "Public read faqs" ON faqs FOR SELECT TO anon, authenticated USING (true);
@@ -1223,9 +1330,11 @@ REVOKE ALL ON FUNCTION public.restore_order_stock_on_cancel() FROM PUBLIC, anon,
 REVOKE ALL ON FUNCTION public.release_expired_razorpay_reservations() FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.confirm_razorpay_payment(uuid, text, text, numeric, text) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.create_order(jsonb, text, text) FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION public.admin_update_cod_payment_status(uuid, text) FROM PUBLIC, anon;
 
 GRANT EXECUTE ON FUNCTION public.is_admin() TO authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.create_order(jsonb, text, text) TO authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.admin_update_cod_payment_status(uuid, text) TO authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.release_expired_razorpay_reservations() TO service_role;
 GRANT EXECUTE ON FUNCTION public.confirm_razorpay_payment(uuid, text, text, numeric, text) TO service_role;
 

@@ -16,6 +16,25 @@ export function Cart() {
   const [code, setCode] = useState('');
   const [applied, setApplied] = useState<Coupon | null>(null);
   const [couponError, setCouponError] = useState<string | null>(null);
+  const [cartError, setCartError] = useState<string | null>(null);
+
+  async function handleQuantityChange(itemId: string, nextQty: number) {
+    setCartError(null);
+    try {
+      await updateQuantity(itemId, nextQty);
+    } catch (err: unknown) {
+      setCartError(err instanceof Error ? err.message : 'Could not update item quantity.');
+    }
+  }
+
+  async function handleRemove(itemId: string) {
+    setCartError(null);
+    try {
+      await removeFromCart(itemId);
+    } catch (err: unknown) {
+      setCartError(err instanceof Error ? err.message : 'Could not remove item from cart.');
+    }
+  }
 
   useEffect(() => {
     fetchCoupons().then(setCoupons).catch(() => null);
@@ -105,16 +124,21 @@ export function Cart() {
 
                   <div className="mt-auto flex items-center justify-between pt-3">
                     <div className="flex items-center border border-charcoal/20">
-                      <button onClick={() => updateQuantity(item.id, item.quantity - 1)} className="px-3 py-2 text-charcoal/60 hover:text-charcoal" aria-label="Decrease">
+                      <button
+                        onClick={() => handleQuantityChange(item.id, item.quantity - 1)}
+                        disabled={item.quantity <= 1}
+                        className="px-3 py-2 text-charcoal/60 hover:text-charcoal disabled:opacity-30"
+                        aria-label="Decrease"
+                      >
                         <Minus size={13} />
                       </button>
                       <span className="w-8 text-center text-sm">{item.quantity}</span>
-                      <button onClick={() => updateQuantity(item.id, item.quantity + 1)} className="px-3 py-2 text-charcoal/60 hover:text-charcoal" aria-label="Increase">
+                      <button onClick={() => handleQuantityChange(item.id, item.quantity + 1)} className="px-3 py-2 text-charcoal/60 hover:text-charcoal" aria-label="Increase">
                         <Plus size={13} />
                       </button>
                     </div>
                     <button
-                      onClick={() => removeFromCart(item.id)}
+                      onClick={() => handleRemove(item.id)}
                       className="inline-flex items-center gap-1.5 text-[11px] uppercase tracking-widest2 text-charcoal/50 hover:text-red-700 transition-colors"
                     >
                       <Trash2 size={13} /> Remove
@@ -179,7 +203,11 @@ export function Cart() {
             </div>
           </dl>
 
-          <button onClick={() => navigate('/checkout')} className="btn-primary mt-7 w-full">
+          {cartError && <p className="mb-4 text-xs text-red-700">{cartError}</p>}
+          <button
+            onClick={() => navigate(applied ? `/checkout?coupon=${encodeURIComponent(applied.code)}` : '/checkout')}
+            className="btn-primary mt-7 w-full"
+          >
             Proceed to Checkout <ArrowRight size={15} />
           </button>
           <p className="mt-4 text-center text-[11px] text-charcoal/50">

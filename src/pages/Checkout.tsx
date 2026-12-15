@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { Check, CreditCard, Banknote, Smartphone, Loader2 } from 'lucide-react';
 import { useCart } from '@/lib/cart';
 import { useAuth } from '@/lib/auth';
@@ -24,6 +24,8 @@ export function Checkout() {
   const { items, subtotal, clearCart, loading } = useCart();
   const { user } = useAuth();
   const navigate = useNavigate();
+  const [params] = useSearchParams();
+  const initialCoupon = params.get('coupon')?.trim().toUpperCase() ?? '';
 
   const [savedAddresses, setSavedAddresses] = useState<Address[]>([]);
   const [address, setAddress] = useState<OrderAddress>({
@@ -37,7 +39,8 @@ export function Checkout() {
   const [pendingOrder, setPendingOrder] = useState<PendingOrderSnapshot | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [applied, setApplied] = useState<Coupon | null>(null);
-  const [code, setCode] = useState('');
+  const [couponError, setCouponError] = useState<string | null>(null);
+  const [code, setCode] = useState(initialCoupon);
   const [coupons, setCoupons] = useState<Coupon[]>([]);
 
   useEffect(() => {
@@ -63,6 +66,21 @@ export function Checkout() {
     fetchCoupons().then(setCoupons).catch(() => null);
   }, []);
 
+  useEffect(() => {
+    if (!initialCoupon || coupons.length === 0 || applied) return;
+    const found = coupons.find((c) => c.code.toLowerCase() === initialCoupon.toLowerCase() && c.active);
+    if (found && subtotal >= found.min_order_value) {
+      setApplied(found);
+      setCouponError(null);
+    }
+  }, [initialCoupon, coupons, subtotal, applied]);
+
+  useEffect(() => {
+    if (applied && subtotal < applied.min_order_value) {
+      setApplied(null);
+    }
+  }, [applied, subtotal]);
+
   const discount = applied ? discountFor(applied, subtotal) : 0;
   const afterDiscount = subtotal - discount;
   const shipping = afterDiscount >= 999 ? 0 : 79;
@@ -84,12 +102,25 @@ export function Checkout() {
   }
 
   function applyCoupon() {
-    const found = coupons.find((c) => c.code.toLowerCase() === code.trim().toLowerCase() && c.active);
-    if (!found || subtotal < found.min_order_value) {
-      setError(null);
+    const trimmed = code.trim();
+    if (!trimmed) {
+      setApplied(null);
+      setCouponError(null);
+      return;
+    }
+    const found = coupons.find((c) => c.code.toLowerCase() === trimmed.toLowerCase() && c.active);
+    if (!found) {
+      setApplied(null);
+      setCouponError('That coupon code is not valid.');
+      return;
+    }
+    if (subtotal < found.min_order_value) {
+      setApplied(null);
+      setCouponError(`Minimum order of ${formatINR(found.min_order_value)} required for this code.`);
       return;
     }
     setApplied(found);
+    setCouponError(null);
   }
 
   async function launchRazorpay(order: { id: string; order_number: string }) {
@@ -388,6 +419,7 @@ export function Checkout() {
                 <input value={code} onChange={(e) => setCode(e.target.value.toUpperCase())} placeholder="e.g. FESTIVE15" className="input-field" />
                 <button onClick={applyCoupon} className="btn-outline px-5">Apply</button>
               </div>
+              {couponError && <p className="mt-2 text-xs text-red-700">{couponError}</p>}
               {applied && <p className="mt-2 text-xs text-green-800">{applied.code} applied.</p>}
             </div>
           )}
