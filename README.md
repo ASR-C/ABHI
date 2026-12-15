@@ -28,6 +28,7 @@ npm run dev
 | `VITE_SUPABASE_ANON_KEY` | frontend | Supabase anon key (public) |
 | `RAZORPAY_KEY_ID` | edge function | Razorpay key id — set as an edge function secret, never in frontend |
 | `RAZORPAY_KEY_SECRET` | edge function | Razorpay key secret — set as an edge function secret |
+| `RAZORPAY_WEBHOOK_SECRET` | edge function | Razorpay webhook secret — set as an edge function secret for `razorpay-webhook` |
 
 The Supabase edge function runtime also provides `SUPABASE_URL`, `SUPABASE_ANON_KEY` and `SUPABASE_SERVICE_ROLE_KEY` automatically.
 
@@ -52,9 +53,10 @@ All schema, RLS policies and seed data live in versioned migrations under `supab
 
 ## Razorpay Activation
 
-1. Add your Razorpay `KEY_ID` and `KEY_SECRET` as edge function secrets (`RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`).
-2. Deploy the `razorpay` edge function.
-3. Checkout flow: the frontend calls the function to create a gateway order (`/create`), opens Razorpay Checkout, then posts the payment ids + signature back for server-side HMAC verification. Orders are marked paid only after signature verification.
+1. Add your Razorpay secrets as Supabase Edge Function secrets: `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, and `RAZORPAY_WEBHOOK_SECRET`.
+2. Deploy both `razorpay` and `razorpay-webhook` edge functions.
+3. Point your Razorpay Dashboard webhook (for `payment.captured`, `order.paid`, and `payment.failed`) to `https://<your-project>.supabase.co/functions/v1/razorpay-webhook`.
+4. Checkout flow: the frontend creates a server-side order via `create_order()`, calls `razorpay/create`, opens Razorpay Checkout, then posts the payment IDs + signature to `razorpay/verify`, which checks the HMAC-SHA256 signature and confirms capture status (`captured`), currency (`INR`), and amount with Razorpay's server API before marking the order paid. Unpaid Razorpay reservations expire automatically after 15 minutes and restore stock once.
 
 Until the keys are set, the store accepts Cash on Delivery and records UPI/card orders as pending payment.
 

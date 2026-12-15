@@ -1,6 +1,7 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
 import { supabase } from './supabase';
 import { useAuth } from './auth';
+import { resolveDesignImageUrls } from './services';
 import type { CartItem, CustomizationData, Product, ProductVariant } from '@/types';
 
 type CartContextType = {
@@ -62,18 +63,38 @@ export function CartProvider({ children }: { children: ReactNode }) {
     if (error) {
       console.error('Cart load failed', error);
     } else if (data) {
-      setItems(
-        data.map((row: any) => ({
-          id: row.id,
-          product_id: row.product_id,
-          variant_id: row.variant_id,
-          quantity: row.quantity,
-          unit_price: row.unit_price,
-          customization: row.customization,
-          product: row.products,
-          variant: row.product_variants,
-        }))
+      const rows = data as unknown as Array<{
+        id: string;
+        product_id: string;
+        variant_id: string | null;
+        quantity: number;
+        unit_price: number;
+        customization: CustomizationData | null;
+        products: Product | null;
+        product_variants: ProductVariant | null;
+      }>;
+      const hydrated = await Promise.all(
+        rows.map(async (row) => {
+          let customization = row.customization;
+          if (customization?.imagePaths?.length) {
+            const signedUrls = await resolveDesignImageUrls(customization.imagePaths);
+            if (signedUrls.length > 0) {
+              customization = { ...customization, imageUrls: signedUrls };
+            }
+          }
+          return {
+            id: row.id,
+            product_id: row.product_id,
+            variant_id: row.variant_id,
+            quantity: row.quantity,
+            unit_price: row.unit_price,
+            customization,
+            product: row.products ?? undefined,
+            variant: row.product_variants,
+          };
+        })
       );
+      setItems(hydrated);
     }
     setLoading(false);
   }

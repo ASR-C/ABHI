@@ -14,19 +14,45 @@ export function validateUpload(file: File): string | null {
   return null;
 }
 
-/** Uploads a customer design image and returns (storagePath, publicUrl). */
+const DESIGN_URL_TTL_SECONDS = 60 * 60 * 24;
+
+/** Creates a short-lived signed URL for a private design-uploads object path. */
+export async function getDesignSignedUrl(path: string): Promise<string | null> {
+  if (!path) return null;
+  const { data, error } = await supabase.storage
+    .from('design-uploads')
+    .createSignedUrl(path, DESIGN_URL_TTL_SECONDS);
+  if (error || !data?.signedUrl) return null;
+  return data.signedUrl;
+}
+
+/** Resolves signed URLs for an array of private design-uploads storage paths. */
+export async function resolveDesignImageUrls(paths?: string[] | null): Promise<string[]> {
+  if (!paths || paths.length === 0) return [];
+  const urls = await Promise.all(paths.map((p) => getDesignSignedUrl(p)));
+  return urls.filter((u): u is string => Boolean(u));
+}
+
+/** Uploads a customer design image into their private user folder and returns (storagePath, signedUrl). */
 export async function uploadDesignImage(file: File): Promise<{ path: string; url: string }> {
   const validationError = validateUpload(file);
   if (validationError) throw new Error(validationError);
-  const ext = file.name.split('.').pop()?.toLowerCase() || 'jpg';
-  const path = `${crypto.randomUUID()}-${Date.now()}.${ext}`;
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (!user) {
+    throw new Error('Please sign in to upload your custom design.');
+  }
+  const rawExt = file.name.split('.').pop()?.toLowerCase().replace(/[^a-z0-9]/g, '') || 'jpg';
+  const path = `${user.id}/${crypto.randomUUID()}-${Date.now()}.${rawExt}`;
   const { error } = await supabase.storage.from('design-uploads').upload(path, file, {
     contentType: file.type,
     upsert: false,
   });
   if (error) throw error;
-  const { data } = supabase.storage.from('design-uploads').getPublicUrl(path);
-  return { path, url: data.publicUrl };
+  const url = await getDesignSignedUrl(path);
+  if (!url) throw new Error('Could not generate preview URL for uploaded image.');
+  return { path, url };
 }
 
 export async function fetchProducts(options?: {

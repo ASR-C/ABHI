@@ -1,48 +1,124 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
-import { CheckCircle2, Package, MessageCircle } from 'lucide-react';
+import { CheckCircle2, Package, MessageCircle, XCircle, Loader2 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import { useAuth } from '@/lib/auth';
+import { invokeRazorpay, openRazorpayCheckout } from '@/lib/razorpay';
 import { formatINR } from '@/lib/utils';
 import type { Order } from '@/types';
 
 export function OrderConfirmation() {
   const { orderNumber } = useParams<{ orderNumber: string }>();
-  const [params] = useSearchParams();
+  const [params, setParams] = useSearchParams();
   const { user } = useAuth();
   const [order, setOrder] = useState<Order | null>(null);
   const [loading, setLoading] = useState(true);
+  const [paying, setPaying] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
+  const [paymentError, setPaymentError] = useState<string | null>(null);
+
+  const loadOrder = useCallback(async () => {
+    if (!user || !orderNumber) return;
+    const { data } = await supabase
+      .from('orders')
+      .select('*, order_items(*)')
+      .eq('order_number', orderNumber)
+      .eq('user_id', user.id)
+      .maybeSingle();
+    setOrder(data as Order | null);
+    setLoading(false);
+  }, [user, orderNumber]);
 
   useEffect(() => {
-    if (!user || !orderNumber) return;
-    (async () => {
-      const { data } = await supabase
-        .from('orders')
-        .select('*, order_items(*)')
-        .eq('order_number', orderNumber)
-        .eq('user_id', user.id)
-        .maybeSingle();
-      setOrder(data as Order | null);
-      setLoading(false);
-    })();
-  }, [user, orderNumber]);
+    loadOrder();
+  }, [loadOrder]);
+
+  async function handleCompletePayment() {
+    if (!order) return;
+    setPaying(true);
+    setPaymentError(null);
+    try {
+      await openRazorpayCheckout({
+        orderNumber: order.order_number,
+        prefill: {
+          name: order.shipping_address?.fullName,
+          email: order.shipping_address?.email,
+          contact: order.shipping_address?.phone?.replace(/\s|-/g, ''),
+        },
+        onVerified: async () => {
+          setParams({}, { replace: true });
+          await loadOrder();
+        },
+        onGatewayUnavailable: () => {
+          setPaymentError('Payment gateway is not configured yet. Please pay via WhatsApp or place a COD order.');
+        },
+        onFailed: (msg) => {
+          setPaymentError(msg);
+        },
+        onCancelled: () => {
+          setPaymentError('Payment was cancelled. You can try again before the reservation expires.');
+        },
+      });
+    } catch (err: unknown) {
+      setPaymentError(err instanceof Error ? err.message : 'Could not open payment checkout.');
+    } finally {
+      setPaying(false);
+    }
+  }
+
+  async function handleCancelOrder() {
+    if (!order) return;
+    setCancelling(true);
+    setPaymentError(null);
+    try {
+      const res = await invokeRazorpay('cancel', { orderNumber: order.order_number });
+      if (!res.ok) {
+        throw new Error(res.data?.error || 'Could not cancel order.');
+      }
+      await loadOrder();
+    } catch (err: unknown) {
+      setPaymentError(err instanceof Error ? err.message : 'Could not cancel order.');
+    } finally {
+      setCancelling(false);
+    }
+  }
 
   if (loading) {
     return <div className="container-page py-16"><div className="h-64 animate-pulse bg-beige" /></div>;
   }
 
   const paymentPending = params.get('payment') === 'pending-gateway';
+  const isCancelled = order?.status === 'Cancelled';
+  const canRetryRazorpay =
+    order &&
+    order.payment_method === 'razorpay' &&
+    order.status === 'Pending' &&
+    order.payment_status !== 'paid';
 
   return (
     <div className="container-page max-w-2xl py-14 sm:py-20">
       <div className="text-center">
-        <CheckCircle2 size={48} strokeWidth={1.2} className="mx-auto text-bronze" />
-        <h1 className="mt-6 font-serif text-3xl sm:text-4xl font-medium">Thank you for your order</h1>
+        {isCancelled ? (
+          <XCircle size={48} strokeWidth={1.2} className="mx-auto text-red-700" />
+        ) : (
+          <CheckCircle2 size={48} strokeWidth={1.2} className="mx-auto text-bronze" />
+        )}
+        <h1 className="mt-6 font-serif text-3xl sm:text-4xl font-medium">
+          {isCancelled ? 'Order cancelled' : 'Thank you for your order'}
+        </h1>
         {order ? (
-          <p className="mt-3 text-sm text-charcoal/60">
-            Order <span className="font-medium text-charcoal">{order.order_number}</span> has been received. Our team
-            will confirm it shortly and begin customization.
-          </p>
+          isCancelled ? (
+            <p className="mt-3 text-sm text-charcoal/60">
+              Order <span className="font-medium text-charcoal">{order.order_number}</span> was cancelled
+              {order.payment_status === 'expired' ? ' after the payment reservation expired' : ''}. Reserved items have
+              been released back to stock.
+            </p>
+          ) : (
+            <p className="mt-3 text-sm text-charcoal/60">
+              Order <span className="font-medium text-charcoal">{order.order_number}</span> has been received. Our team
+              will confirm it shortly and begin customization.
+            </p>
+          )
         ) : (
           <p className="mt-3 text-sm text-charcoal/60">
             Your order has been received. You can view it under My Orders once processed.
@@ -50,10 +126,28 @@ export function OrderConfirmation() {
         )}
       </div>
 
-      {paymentPending && (
+      {paymentPending && canRetryRazorpay && (
         <div className="mt-8 border border-bronze/40 bg-bronze/5 p-5 text-sm leading-relaxed text-charcoal/70">
           Online payment is not yet active on the store — your order is saved with a pending payment. You can complete
           payment via our payment link on WhatsApp, or place a Cash on Delivery order instead.
+        </div>
+      )}
+
+      {canRetryRazorpay && !paymentPending && (
+        <div className="mt-8 border border-bronze/40 bg-bronze/5 p-5 text-sm leading-relaxed text-charcoal/70">
+          <p>
+            Payment is currently <span className="font-medium text-charcoal">{order.payment_status}</span>. Complete
+            your payment within the 15-minute reservation window to confirm your order.
+          </p>
+          <div className="mt-4 flex flex-wrap gap-3">
+            <button onClick={handleCompletePayment} disabled={paying || cancelling} className="btn-primary">
+              {paying ? <Loader2 size={15} className="animate-spin" /> : 'Complete Payment'}
+            </button>
+            <button onClick={handleCancelOrder} disabled={paying || cancelling} className="btn-outline">
+              {cancelling ? <Loader2 size={15} className="animate-spin" /> : 'Cancel Order'}
+            </button>
+          </div>
+          {paymentError && <p className="mt-3 text-sm text-red-700">{paymentError}</p>}
         </div>
       )}
 

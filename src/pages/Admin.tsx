@@ -3,9 +3,10 @@ import { Navigate, Link } from 'react-router-dom';
 import { Loader2, Plus, Trash2, X } from 'lucide-react';
 import { useAuth } from '@/lib/auth';
 import { supabase } from '@/lib/supabase';
+import { resolveDesignImageUrls } from '@/lib/services';
 import { formatINR, slugify } from '@/lib/utils';
 import { ORDER_STATUSES } from '@/types';
-import type { Coupon, Order, OrderStatus, Product, Review, Testimonial, Category } from '@/types';
+import type { Coupon, Order, OrderItem, OrderStatus, Product, Review, Testimonial, Category } from '@/types';
 
 type Tab = 'overview' | 'products' | 'orders' | 'coupons' | 'moderation';
 
@@ -329,7 +330,7 @@ function Products() {
 function Orders() {
   const [orders, setOrders] = useState<Order[]>([]);
   const [expandedId, setExpandedId] = useState<string | null>(null);
-  const [items, setItems] = useState<Record<string, any[]>>({});
+  const [items, setItems] = useState<Record<string, OrderItem[]>>({});
 
   async function load() {
     const { data } = await supabase.from('orders').select('*').order('created_at', { ascending: false });
@@ -342,7 +343,22 @@ function Orders() {
     setExpandedId((cur) => (cur === id ? null : id));
     if (!items[id]) {
       const { data } = await supabase.from('order_items').select('*').eq('order_id', id);
-      setItems((prev) => ({ ...prev, [id]: data ?? [] }));
+      const hydrated = await Promise.all(
+        ((data ?? []) as OrderItem[]).map(async (item) => {
+          if (item.customization?.imagePaths?.length) {
+            const signedUrls = await resolveDesignImageUrls(item.customization.imagePaths);
+            if (signedUrls.length > 0) {
+              return {
+                ...item,
+                customization_image_url: signedUrls[0],
+                customization: { ...item.customization, imageUrls: signedUrls },
+              };
+            }
+          }
+          return item;
+        })
+      );
+      setItems((prev) => ({ ...prev, [id]: hydrated }));
     }
   }
 
@@ -409,9 +425,9 @@ function Orders() {
                         <p className="text-xs text-charcoal/50">Qty {item.quantity} · {formatINR(item.unit_price)}</p>
                         {item.customization?.text && <p className="mt-1 text-xs text-charcoal/70">Text: "{item.customization.text}" ({item.customization.font}, {item.customization.printSide} print)</p>}
                         {item.customization?.notes && <p className="text-xs text-charcoal/70">Notes: {item.customization.notes}</p>}
-                        {item.customization?.imageUrls?.length > 0 && (
+                        {(item.customization?.imageUrls?.length ?? 0) > 0 && (
                           <div className="mt-2 flex gap-2">
-                            {item.customization.imageUrls.map((u: string) => (
+                            {item.customization?.imageUrls?.map((u: string) => (
                               <a key={u} href={u} target="_blank" rel="noopener noreferrer">
                                 <img src={u} alt="Design" className="h-12 w-12 border border-charcoal/10 object-cover" />
                               </a>

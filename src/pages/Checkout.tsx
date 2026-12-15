@@ -5,8 +5,20 @@ import { useCart } from '@/lib/cart';
 import { useAuth } from '@/lib/auth';
 import { supabase } from '@/lib/supabase';
 import { fetchCoupons } from '@/lib/services';
-import { formatINR, isValidIndianMobile, isValidPincode, generateOrderNumber, gstOn, discountFor } from '@/lib/utils';
-import type { Address, Coupon, OrderAddress } from '@/types';
+import { invokeRazorpay, openRazorpayCheckout } from '@/lib/razorpay';
+import { formatINR, isValidIndianMobile, isValidPincode, gstOn, discountFor } from '@/lib/utils';
+import type { Address, CartItem, Coupon, OrderAddress } from '@/types';
+
+type PendingOrderSnapshot = {
+  id: string;
+  order_number: string;
+  items: CartItem[];
+  subtotal: number;
+  discount: number;
+  shipping: number;
+  tax: number;
+  total: number;
+};
 
 export function Checkout() {
   const { items, subtotal, clearCart, loading } = useCart();
@@ -20,6 +32,9 @@ export function Checkout() {
   const [saveAddress, setSaveAddress] = useState(true);
   const [paymentMethod, setPaymentMethod] = useState<'razorpay' | 'cod'>('razorpay');
   const [placing, setPlacing] = useState(false);
+  const [verifyingPayment, setVerifyingPayment] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
+  const [pendingOrder, setPendingOrder] = useState<PendingOrderSnapshot | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [applied, setApplied] = useState<Coupon | null>(null);
   const [code, setCode] = useState('');
@@ -62,6 +77,9 @@ export function Checkout() {
     if (!address.city.trim()) return 'Please enter the city.';
     if (!address.state.trim()) return 'Please enter the state.';
     if (!isValidPincode(address.pincode)) return 'Please enter a valid 6-digit PIN code.';
+    if (paymentMethod === 'cod' && total > 5000) {
+      return 'Cash on Delivery is available for orders up to ₹5,000. Please choose UPI / Card via Razorpay.';
+    }
     return null;
   }
 
@@ -74,7 +92,65 @@ export function Checkout() {
     setApplied(found);
   }
 
+  async function launchRazorpay(order: { id: string; order_number: string }) {
+    setPlacing(true);
+    setError(null);
+    try {
+      await openRazorpayCheckout({
+        orderNumber: order.order_number,
+        prefill: {
+          name: address.fullName,
+          email: address.email,
+          contact: address.phone.replace(/\s|-/g, ''),
+        },
+        onVerifyingChange: setVerifyingPayment,
+        onVerified: () => {
+          navigate(`/order-confirmation/${order.order_number}`);
+        },
+        onGatewayUnavailable: () => {
+          navigate(`/order-confirmation/${order.order_number}?payment=pending-gateway`);
+        },
+        onFailed: (msg) => {
+          setError(msg);
+          setPlacing(false);
+        },
+        onCancelled: () => {
+          setError(
+            `Payment was cancelled for order ${order.order_number}. Your items are reserved for 15 minutes — retry payment or cancel this order.`
+          );
+          setPlacing(false);
+        },
+      });
+    } catch (err: unknown) {
+      console.error(err);
+      setError(err instanceof Error ? err.message : 'Could not start Razorpay checkout. Please try again.');
+    } finally {
+      setPlacing(false);
+    }
+  }
+
+  async function cancelPendingOrder() {
+    if (!pendingOrder) return;
+    setCancelling(true);
+    setError(null);
+    try {
+      const res = await invokeRazorpay('cancel', { orderNumber: pendingOrder.order_number });
+      if (!res.ok) {
+        throw new Error(res.data?.error || 'Could not cancel order.');
+      }
+      navigate(`/order-confirmation/${pendingOrder.order_number}`);
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Could not cancel the order.');
+    } finally {
+      setCancelling(false);
+    }
+  }
+
   async function placeOrder() {
+    if (pendingOrder) {
+      await launchRazorpay(pendingOrder);
+      return;
+    }
     const validationError = validate();
     if (validationError) {
       setError(validationError);
@@ -83,66 +159,60 @@ export function Checkout() {
     setPlacing(true);
     setError(null);
     try {
-      const orderNumber = generateOrderNumber();
-      const { data: order, error: orderError } = await supabase
-        .from('orders')
-        .insert({
-          order_number: orderNumber,
-          status: 'Pending',
-          subtotal,
-          discount,
-          shipping_fee: shipping,
-          tax,
-          total,
-          coupon_code: applied?.code ?? null,
-          shipping_address: address,
-          payment_method: paymentMethod,
-          payment_status: 'pending',
-        })
-        .select('id, order_number')
-        .single();
+      const { data: orderRows, error: orderError } = await supabase.rpc('create_order', {
+        p_shipping_address: address,
+        p_payment_method: paymentMethod,
+        p_coupon_code: applied?.code ?? null,
+      });
       if (orderError) throw orderError;
-
-      const { error: itemsError } = await supabase.from('order_items').insert(
-        items.map((item) => ({
-          order_id: order.id,
-          product_id: item.product_id,
-          product_name: item.product?.name ?? 'Product',
-          variant_name: item.variant?.name ?? null,
-          unit_price: item.unit_price,
-          quantity: item.quantity,
-          customization: item.customization,
-          customization_image_url: item.customization?.imageUrls?.[0] ?? null,
-        }))
-      );
-      if (itemsError) throw itemsError;
+      const order = (Array.isArray(orderRows) ? orderRows[0] : orderRows) as
+        | { id: string; order_number: string }
+        | undefined;
+      if (!order?.order_number) {
+        throw new Error('Could not create order. Please try again.');
+      }
 
       if (saveAddress) {
-        await supabase.from('addresses').insert({
-          full_name: address.fullName,
-          phone: address.phone,
-          line1: address.line1,
-          line2: address.line2 || null,
-          city: address.city,
-          state: address.state,
-          pincode: address.pincode,
-        });
+        try {
+          await supabase.from('addresses').insert({
+            full_name: address.fullName,
+            phone: address.phone,
+            line1: address.line1,
+            line2: address.line2 || null,
+            city: address.city,
+            state: address.state,
+            pincode: address.pincode,
+          });
+        } catch (addrErr) {
+          console.error('Failed to save address', addrErr);
+        }
       }
 
       if (paymentMethod === 'razorpay') {
-        // Razorpay is prepared server-side but not yet configured with live keys;
-        // the order is stored as pending payment and can be paid once the gateway
-        // is activated. The user is informed clearly instead of faking success.
+        const snapshot: PendingOrderSnapshot = {
+          id: order.id,
+          order_number: order.order_number,
+          items,
+          subtotal,
+          discount,
+          shipping,
+          tax,
+          total,
+        };
+        setPendingOrder(snapshot);
         await clearCart();
-        navigate(`/order-confirmation/${order.order_number}?payment=pending-gateway`);
+        await launchRazorpay(order);
       } else {
         await clearCart();
         navigate(`/order-confirmation/${order.order_number}`);
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error(err);
-      setError(err?.message ?? 'Could not place the order. Please try again.');
-    } finally {
+      const msg =
+        err && typeof err === 'object' && 'message' in err && typeof err.message === 'string'
+          ? err.message
+          : 'Could not place the order. Please try again.';
+      setError(msg);
       setPlacing(false);
     }
   }
@@ -157,7 +227,7 @@ export function Checkout() {
     );
   }
 
-  if (!loading && items.length === 0) {
+  if (!loading && items.length === 0 && !pendingOrder) {
     return (
       <div className="container-page py-24 text-center">
         <h1 className="font-serif text-3xl">Your cart is empty</h1>
@@ -166,13 +236,21 @@ export function Checkout() {
     );
   }
 
+  const displayItems = pendingOrder ? pendingOrder.items : items;
+  const displaySubtotal = pendingOrder ? pendingOrder.subtotal : subtotal;
+  const displayDiscount = pendingOrder ? pendingOrder.discount : discount;
+  const displayShipping = pendingOrder ? pendingOrder.shipping : shipping;
+  const displayTax = pendingOrder ? pendingOrder.tax : tax;
+  const displayTotal = pendingOrder ? pendingOrder.total : total;
+
   const input = (key: keyof OrderAddress, label: string, props: Record<string, unknown> = {}) => (
     <div>
       <label className="label-field">{label}</label>
       <input
         value={address[key]}
+        disabled={Boolean(pendingOrder)}
         onChange={(e) => setAddress((a) => ({ ...a, [key]: e.target.value }))}
-        className="input-field"
+        className="input-field disabled:opacity-60"
         {...props}
       />
     </div>
@@ -187,7 +265,7 @@ export function Checkout() {
           {/* Contact + address */}
           <section>
             <h2 className="font-serif text-xl mb-6">Delivery Details</h2>
-            {savedAddresses.length > 0 && (
+            {savedAddresses.length > 0 && !pendingOrder && (
               <div className="mb-6 space-y-2">
                 <p className="label-field">Saved addresses</p>
                 {savedAddresses.map((a) => (
@@ -226,7 +304,13 @@ export function Checkout() {
               {input('state', 'State')}
             </div>
             <label className="mt-5 flex cursor-pointer items-center gap-2.5 text-sm text-charcoal/80">
-              <input type="checkbox" checked={saveAddress} onChange={(e) => setSaveAddress(e.target.checked)} className="h-4 w-4 accent-[#A67C52]" />
+              <input
+                type="checkbox"
+                checked={saveAddress}
+                disabled={Boolean(pendingOrder)}
+                onChange={(e) => setSaveAddress(e.target.checked)}
+                className="h-4 w-4 accent-[#A67C52]"
+              />
               Save this address to my account
             </label>
           </section>
@@ -237,7 +321,8 @@ export function Checkout() {
             <div className="space-y-3">
               <button
                 onClick={() => setPaymentMethod('razorpay')}
-                className={`flex w-full items-center gap-4 border p-5 text-left transition-colors ${
+                disabled={Boolean(pendingOrder)}
+                className={`flex w-full items-center gap-4 border p-5 text-left transition-colors disabled:opacity-70 ${
                   paymentMethod === 'razorpay' ? 'border-bronze' : 'border-charcoal/15 hover:border-charcoal'
                 }`}
               >
@@ -250,7 +335,8 @@ export function Checkout() {
               </button>
               <button
                 onClick={() => setPaymentMethod('cod')}
-                className={`flex w-full items-center gap-4 border p-5 text-left transition-colors ${
+                disabled={Boolean(pendingOrder)}
+                className={`flex w-full items-center gap-4 border p-5 text-left transition-colors disabled:opacity-70 ${
                   paymentMethod === 'cod' ? 'border-bronze' : 'border-charcoal/15 hover:border-charcoal'
                 }`}
               >
@@ -265,9 +351,8 @@ export function Checkout() {
             {paymentMethod === 'razorpay' && (
               <p className="mt-4 border border-charcoal/15 bg-white p-4 text-xs leading-relaxed text-charcoal/60">
                 <CreditCard size={13} className="mr-1.5 inline" />
-                Razorpay checkout opens when the payment gateway keys are activated for the store. Your order is
-                recorded now and payment can be completed once live keys are enabled — or switch to Cash on Delivery
-                to pay on arrival.
+                Razorpay Checkout opens securely for UPI, debit/credit card, and netbanking after you click Place Order.
+                Unpaid Razorpay orders hold inventory for 15 minutes before releasing automatically.
               </p>
             )}
           </section>
@@ -277,7 +362,7 @@ export function Checkout() {
         <aside className="h-fit bg-ivory-dark p-7 lg:sticky lg:top-28">
           <h2 className="font-serif text-xl mb-6">Order Summary</h2>
           <div className="mb-6 max-h-64 space-y-4 overflow-y-auto pr-1">
-            {items.map((item) => (
+            {displayItems.map((item) => (
               <div key={item.id} className="flex gap-3">
                 <div className="h-14 w-12 shrink-0 overflow-hidden bg-beige">
                   {item.product?.product_images?.[0]?.url && (
@@ -296,29 +381,59 @@ export function Checkout() {
             ))}
           </div>
 
-          <div className="mb-6">
-            <label className="label-field">Coupon Code</label>
-            <div className="flex gap-2">
-              <input value={code} onChange={(e) => setCode(e.target.value.toUpperCase())} placeholder="e.g. FESTIVE15" className="input-field" />
-              <button onClick={applyCoupon} className="btn-outline px-5">Apply</button>
+          {!pendingOrder && (
+            <div className="mb-6">
+              <label className="label-field">Coupon Code</label>
+              <div className="flex gap-2">
+                <input value={code} onChange={(e) => setCode(e.target.value.toUpperCase())} placeholder="e.g. FESTIVE15" className="input-field" />
+                <button onClick={applyCoupon} className="btn-outline px-5">Apply</button>
+              </div>
+              {applied && <p className="mt-2 text-xs text-green-800">{applied.code} applied.</p>}
             </div>
-            {applied && <p className="mt-2 text-xs text-green-800">{applied.code} applied.</p>}
-          </div>
+          )}
 
           <dl className="space-y-3 text-sm">
-            <div className="flex justify-between"><dt className="text-charcoal/60">Subtotal</dt><dd>{formatINR(subtotal)}</dd></div>
-            {discount > 0 && (
-              <div className="flex justify-between text-green-800"><dt>Discount</dt><dd>−{formatINR(discount)}</dd></div>
+            <div className="flex justify-between"><dt className="text-charcoal/60">Subtotal</dt><dd>{formatINR(displaySubtotal)}</dd></div>
+            {displayDiscount > 0 && (
+              <div className="flex justify-between text-green-800"><dt>Discount</dt><dd>−{formatINR(displayDiscount)}</dd></div>
             )}
-            <div className="flex justify-between"><dt className="text-charcoal/60">Shipping</dt><dd>{shipping === 0 ? <span className="text-green-800">Free</span> : formatINR(shipping)}</dd></div>
-            <div className="flex justify-between"><dt className="text-charcoal/60">GST (5%)</dt><dd>{formatINR(tax)}</dd></div>
-            <div className="flex justify-between border-t border-charcoal/10 pt-3 font-serif text-lg"><dt>Total</dt><dd>{formatINR(total)}</dd></div>
+            <div className="flex justify-between"><dt className="text-charcoal/60">Shipping</dt><dd>{displayShipping === 0 ? <span className="text-green-800">Free</span> : formatINR(displayShipping)}</dd></div>
+            <div className="flex justify-between"><dt className="text-charcoal/60">GST (5%)</dt><dd>{formatINR(displayTax)}</dd></div>
+            <div className="flex justify-between border-t border-charcoal/10 pt-3 font-serif text-lg"><dt>Total</dt><dd>{formatINR(displayTotal)}</dd></div>
           </dl>
 
           {error && <p className="mt-4 text-sm text-red-700">{error}</p>}
-          <button onClick={placeOrder} disabled={placing} className="btn-primary mt-7 w-full">
-            {placing ? <Loader2 size={15} className="animate-spin" /> : 'Place Order'}
-          </button>
+          {pendingOrder ? (
+            <div className="mt-7 space-y-3">
+              <p className="text-xs text-charcoal/60">
+                Order <span className="font-medium text-charcoal">{pendingOrder.order_number}</span> is awaiting payment.
+              </p>
+              <button
+                onClick={() => launchRazorpay(pendingOrder)}
+                disabled={placing || verifyingPayment || cancelling}
+                className="btn-primary w-full"
+              >
+                {verifyingPayment ? (
+                  <><Loader2 size={15} className="animate-spin" /> Verifying Payment...</>
+                ) : placing ? (
+                  <Loader2 size={15} className="animate-spin" />
+                ) : (
+                  'Retry Payment'
+                )}
+              </button>
+              <button
+                onClick={cancelPendingOrder}
+                disabled={placing || verifyingPayment || cancelling}
+                className="btn-outline w-full"
+              >
+                {cancelling ? <Loader2 size={15} className="animate-spin" /> : 'Cancel Order'}
+              </button>
+            </div>
+          ) : (
+            <button onClick={placeOrder} disabled={placing || verifyingPayment} className="btn-primary mt-7 w-full">
+              {placing || verifyingPayment ? <Loader2 size={15} className="animate-spin" /> : 'Place Order'}
+            </button>
+          )}
         </aside>
       </div>
     </div>
