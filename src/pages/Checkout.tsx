@@ -1,12 +1,12 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { Check, CreditCard, Banknote, Smartphone, Loader2 } from 'lucide-react';
 import { useCart } from '@/lib/cart';
 import { useAuth } from '@/lib/auth';
 import { supabase } from '@/lib/supabase';
-import { fetchCoupons } from '@/lib/services';
+import { fetchCoupons, hasActiveNonCancelledOrders, validateCouponForSubtotal } from '@/lib/services';
 import { invokeRazorpay, openRazorpayCheckout } from '@/lib/razorpay';
-import { formatINR, isValidIndianMobile, isValidPincode, gstOn, discountFor } from '@/lib/utils';
+import { formatINR, isValidEmail, isValidIndianMobile, isValidPincode, gstOn, discountFor } from '@/lib/utils';
 import type { Address, CartItem, Coupon, OrderAddress } from '@/types';
 
 type PendingOrderSnapshot = {
@@ -42,14 +42,18 @@ export function Checkout() {
   const [couponError, setCouponError] = useState<string | null>(null);
   const [code, setCode] = useState(initialCoupon);
   const [coupons, setCoupons] = useState<Coupon[]>([]);
+  const [hasPriorOrder, setHasPriorOrder] = useState(false);
+  const idempotencyRef = useRef<{ signature: string; key: string } | null>(null);
 
   useEffect(() => {
     if (!user) return;
     (async () => {
-      const [{ data: addrs }, { data: profile }] = await Promise.all([
+      const [{ data: addrs }, { data: profile }, prior] = await Promise.all([
         supabase.from('addresses').select('*').eq('user_id', user.id).order('is_default', { ascending: false }),
         supabase.from('profiles').select('full_name, phone, email').eq('id', user.id).maybeSingle(),
+        hasActiveNonCancelledOrders(user.id),
       ]);
+      setHasPriorOrder(prior);
       if (addrs) setSavedAddresses(addrs);
       if (profile) {
         setAddress((a) => ({
@@ -90,7 +94,7 @@ export function Checkout() {
   function validate(): string | null {
     if (!address.fullName.trim()) return 'Please enter the full name for delivery.';
     if (!isValidIndianMobile(address.phone)) return 'Please enter a valid 10-digit Indian mobile number.';
-    if (!address.email.includes('@')) return 'Please enter a valid email address.';
+    if (!isValidEmail(address.email)) return 'Please enter a valid email address.';
     if (!address.line1.trim()) return 'Please enter the address line.';
     if (!address.city.trim()) return 'Please enter the city.';
     if (!address.state.trim()) return 'Please enter the state.';
@@ -109,17 +113,13 @@ export function Checkout() {
       return;
     }
     const found = coupons.find((c) => c.code.toLowerCase() === trimmed.toLowerCase() && c.active);
-    if (!found) {
+    const err = validateCouponForSubtotal(found, subtotal, hasPriorOrder);
+    if (err) {
       setApplied(null);
-      setCouponError('That coupon code is not valid.');
+      setCouponError(err);
       return;
     }
-    if (subtotal < found.min_order_value) {
-      setApplied(null);
-      setCouponError(`Minimum order of ${formatINR(found.min_order_value)} required for this code.`);
-      return;
-    }
-    setApplied(found);
+    setApplied(found!);
     setCouponError(null);
   }
 
@@ -189,11 +189,21 @@ export function Checkout() {
     }
     setPlacing(true);
     setError(null);
+    const attemptSig = JSON.stringify({
+      items: items.map((i) => `${i.id}:${i.quantity}`),
+      paymentMethod,
+      coupon: applied?.code ?? null,
+      address,
+    });
+    if (!idempotencyRef.current || idempotencyRef.current.signature !== attemptSig) {
+      idempotencyRef.current = { signature: attemptSig, key: crypto.randomUUID() };
+    }
     try {
       const { data: orderRows, error: orderError } = await supabase.rpc('create_order', {
         p_shipping_address: address,
         p_payment_method: paymentMethod,
         p_coupon_code: applied?.code ?? null,
+        p_idempotency_key: idempotencyRef.current.key,
       });
       if (orderError) throw orderError;
       const order = (Array.isArray(orderRows) ? orderRows[0] : orderRows) as
@@ -202,19 +212,19 @@ export function Checkout() {
       if (!order?.order_number) {
         throw new Error('Could not create order. Please try again.');
       }
+      idempotencyRef.current = null;
 
       if (saveAddress) {
-        try {
-          await supabase.from('addresses').insert({
-            full_name: address.fullName,
-            phone: address.phone,
-            line1: address.line1,
-            line2: address.line2 || null,
-            city: address.city,
-            state: address.state,
-            pincode: address.pincode,
-          });
-        } catch (addrErr) {
+        const { error: addrErr } = await supabase.from('addresses').insert({
+          full_name: address.fullName,
+          phone: address.phone,
+          line1: address.line1,
+          line2: address.line2 || null,
+          city: address.city,
+          state: address.state,
+          pincode: address.pincode,
+        });
+        if (addrErr) {
           console.error('Failed to save address', addrErr);
         }
       }

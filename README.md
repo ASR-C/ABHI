@@ -70,6 +70,14 @@ npm run build   # outputs to dist/
 
 Set `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` on the host. The edge functions run on Supabase.
 
+SPA fallback rewrites and baseline security headers are preconfigured in [vercel.json](vercel.json) (Vercel) and [public/_redirects](public/_redirects) (Netlify / Cloudflare Pages). Update [public/sitemap.xml](public/sitemap.xml) when adding static routes or launching on a new domain.
+
+### Production Operations
+
+- **Unpaid reservation expiry**: Schedule a periodic `pg_cron` job (or scheduled Edge Function) in Supabase to expire stale unpaid online payment reservations and restore reserved stock cleanly.
+- **Database backups**: Enable automated Supabase daily backups and Point-in-Time Recovery (PITR) before accepting live orders.
+- **Error monitoring**: Wire an error tracking SDK (such as Sentry) into `src/components/ErrorBoundary.tsx` and critical async handlers before production launch.
+
 ## Project Structure
 
 ```

@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react';
 import { Link, useParams, useNavigate } from 'react-router-dom';
 import { ArrowLeft, Upload, X, Check, Loader2, Type, AlignLeft, AlignCenter, AlignRight } from 'lucide-react';
-import { fetchProductBySlug } from '@/lib/services';
-import { uploadDesignImage } from '@/lib/services';
+import { fetchProductBySlug, uploadDesignImage, deleteDesignImages, MAX_DESIGN_IMAGES } from '@/lib/services';
+import { useAuth } from '@/lib/auth';
 import { useCart } from '@/lib/cart';
 import { formatINR } from '@/lib/utils';
 import type { CustomizationData, Product, ProductVariant } from '@/types';
@@ -17,6 +17,7 @@ const FONTS = [
 export function Customize() {
   const { slug } = useParams<{ slug: string }>();
   const navigate = useNavigate();
+  const { user } = useAuth();
   const { addToCart } = useCart();
 
   const [product, setProduct] = useState<Product | null>(null);
@@ -39,15 +40,51 @@ export function Customize() {
   const [added, setAdded] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const draftKey = slug ? `ae-customize-draft:${slug}` : null;
+
+  function saveDraft() {
+    if (!draftKey) return;
+    try {
+      sessionStorage.setItem(draftKey, JSON.stringify({ text, font, textAlign, printSide, notes }));
+    } catch {
+      // sessionStorage unavailable
+    }
+  }
+
   useEffect(() => {
     if (!slug) return;
+    setLoading(true);
+    setVariant(null);
+    setQuantity(1);
+    setError(null);
+    setUploadError(null);
+    try {
+      const raw = sessionStorage.getItem(`ae-customize-draft:${slug}`);
+      if (raw) {
+        const draft = JSON.parse(raw) as Partial<{
+          text: string;
+          font: string;
+          textAlign: 'left' | 'center' | 'right';
+          printSide: string;
+          notes: string;
+        }>;
+        if (typeof draft.text === 'string') setText(draft.text);
+        if (typeof draft.font === 'string') setFont(draft.font);
+        if (draft.textAlign === 'left' || draft.textAlign === 'center' || draft.textAlign === 'right') {
+          setTextAlign(draft.textAlign);
+        }
+        if (typeof draft.printSide === 'string') setPrintSide(draft.printSide);
+        if (typeof draft.notes === 'string') setNotes(draft.notes);
+      }
+    } catch {
+      // ignore invalid draft
+    }
     (async () => {
       try {
         const p = await fetchProductBySlug(slug);
-        if (!p || !p.customizable) {
-          setProduct(p);
-        } else {
-          setProduct(p);
+        setProduct(p);
+        if (p) {
+          document.title = `Customize ${p.name} — Abhishree Enterprises`;
         }
       } catch (e) {
         console.error(e);
@@ -59,9 +96,24 @@ export function Customize() {
 
   async function handleFiles(files: FileList | null) {
     if (!files || files.length === 0) return;
+    if (!user && product) {
+      saveDraft();
+      navigate('/login?next=' + encodeURIComponent(`/customize/${product.slug}`));
+      return;
+    }
+    const remainingSlots = MAX_DESIGN_IMAGES - imagePaths.length;
+    if (remainingSlots <= 0) {
+      setUploadError(`Maximum ${MAX_DESIGN_IMAGES} design images allowed per product.`);
+      return;
+    }
+    const selected = Array.from(files).slice(0, remainingSlots);
     setUploading(true);
-    setUploadError(null);
-    for (const file of Array.from(files)) {
+    setUploadError(
+      files.length > remainingSlots
+        ? `Only ${MAX_DESIGN_IMAGES} images can be uploaded per product; extra files were skipped.`
+        : null
+    );
+    for (const file of selected) {
       try {
         const { path, url } = await uploadDesignImage(file);
         setImageUrls((prev) => [...prev, url]);
@@ -75,14 +127,23 @@ export function Customize() {
   }
 
   function removeImage(index: number) {
+    const removedPath = imagePaths[index];
     setImageUrls((prev) => prev.filter((_, i) => i !== index));
     setImagePaths((prev) => prev.filter((_, i) => i !== index));
+    if (removedPath) {
+      deleteDesignImages([removedPath]);
+    }
   }
 
   async function handleAddToCart() {
     if (!product) return;
     if ((product.product_variants?.length ?? 0) > 0 && !variant) {
       setError('Please select an option before adding to cart.');
+      return;
+    }
+    if (!user) {
+      saveDraft();
+      navigate('/login?next=' + encodeURIComponent(`/customize/${product.slug}`));
       return;
     }
     setAdding(true);
@@ -99,11 +160,19 @@ export function Customize() {
     };
     try {
       await addToCart(product, variant, quantity, customization, product.base_price + (variant?.price_delta ?? 0));
+      if (draftKey) {
+        try {
+          sessionStorage.removeItem(draftKey);
+        } catch {
+          // ignore
+        }
+      }
       setAdded(true);
       setTimeout(() => navigate('/cart'), 900);
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : '';
       if (msg.includes('sign in')) {
+        saveDraft();
         navigate('/login?next=' + encodeURIComponent(`/customize/${product.slug}`));
         return;
       }

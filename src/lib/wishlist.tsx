@@ -1,7 +1,6 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
 import { supabase } from './supabase';
 import { useAuth } from './auth';
-import type { Product } from '@/types';
 
 type WishlistContextType = {
   productIds: Set<string>;
@@ -21,8 +20,18 @@ export function WishlistProvider({ children }: { children: ReactNode }) {
       return;
     }
     (async () => {
-      const { data } = await supabase.from('wishlist_items').select('product_id').eq('user_id', user.id);
-      if (data) setProductIds(new Set(data.map((d: any) => d.product_id)));
+      const { data, error } = await supabase
+        .from('wishlist_items')
+        .select('product_id')
+        .eq('user_id', user.id);
+      if (error) {
+        console.error('Wishlist load failed', error);
+        return;
+      }
+      if (data) {
+        const rows = data as Array<{ product_id: string }>;
+        setProductIds(new Set(rows.map((d) => d.product_id)));
+      }
     })();
   }, [user]);
 
@@ -61,14 +70,4 @@ export function useWishlist() {
   const ctx = useContext(WishlistContext);
   if (!ctx) throw new Error('useWishlist must be used within WishlistProvider');
   return ctx;
-}
-
-export async function fetchWishlistProducts(userId: string): Promise<Product[]> {
-  const { data, error } = await supabase
-    .from('wishlist_items')
-    .select('products:product_id (*, product_images (*))')
-    .eq('user_id', userId)
-    .order('created_at', { ascending: false });
-  if (error || !data) return [];
-  return data.map((d: any) => d.products).filter(Boolean);
 }

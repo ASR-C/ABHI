@@ -27,15 +27,19 @@ export async function hmacSha256Hex(secret: string, message: string): Promise<st
     .join('');
 }
 
-export function timingSafeEqualHex(a: string, b: string): boolean {
-  const normA = a.trim().toLowerCase();
-  const normB = b.trim().toLowerCase();
-  if (normA.length === 0 || normA.length !== normB.length) return false;
+export function timingSafeEqual(a: string, b: string): boolean {
+  const bytesA = new TextEncoder().encode(a);
+  const bytesB = new TextEncoder().encode(b);
+  if (bytesA.length === 0 || bytesA.length !== bytesB.length) return false;
   let diff = 0;
-  for (let i = 0; i < normA.length; i++) {
-    diff |= normA.charCodeAt(i) ^ normB.charCodeAt(i);
+  for (let i = 0; i < bytesA.length; i++) {
+    diff |= bytesA[i] ^ bytesB[i];
   }
   return diff === 0;
+}
+
+export function timingSafeEqualHex(a: string, b: string): boolean {
+  return timingSafeEqual(a.trim().toLowerCase(), b.trim().toLowerCase());
 }
 
 export async function fetchRazorpayPayment(

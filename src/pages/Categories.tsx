@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Reveal } from '@/components/Reveal';
-import { fetchCategories } from '@/lib/services';
-import type { Category } from '@/types';
+import { fetchCategories, fetchProducts } from '@/lib/services';
+import type { Category, Product } from '@/types';
 
 export function Categories() {
   const [categories, setCategories] = useState<Category[]>([]);
@@ -64,9 +64,11 @@ export function CustomizeHub() {
 }
 
 function AllCustomizable() {
-  const [products, setProducts] = useState<import('@/types').Product[]>([]);
+  const [products, setProducts] = useState<Product[]>([]);
   useEffect(() => {
-    import('@/lib/services').then(({ fetchProducts }) => fetchProducts({}).then((all) => setProducts(all.filter((p) => p.customizable)))).catch(console.error);
+    fetchProducts({})
+      .then((all) => setProducts(all.filter((p) => p.customizable)))
+      .catch(console.error);
   }, []);
 
   return (

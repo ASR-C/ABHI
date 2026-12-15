@@ -92,6 +92,11 @@ export function Header() {
               {l.label}
             </NavLink>
           ))}
+          {isAdmin && (
+            <NavLink to="/admin" className={linkClass}>
+              Admin
+            </NavLink>
+          )}
         </nav>
 
         <div className="flex items-center gap-1 sm:gap-3">

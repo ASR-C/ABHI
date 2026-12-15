@@ -5,6 +5,7 @@ export type Category = {
   description: string | null;
   image_url: string | null;
   sort_order: number;
+  active?: boolean;
 };
 
 export type ProductVariant = {
@@ -136,7 +137,102 @@ export type Coupon = {
   expires_at?: string | null;
   max_uses?: number | null;
   used_count?: number;
+  max_uses_per_user?: number | null;
   first_order_only?: boolean;
+};
+
+export type OrderStatusHistory = {
+  id: string;
+  order_id: string;
+  from_status: string | null;
+  to_status: string;
+  changed_by: string | null;
+  actor_role: string;
+  note: string | null;
+  created_at: string;
+};
+
+export type Shipment = {
+  id: string;
+  order_id: string;
+  carrier: string | null;
+  tracking_number: string | null;
+  tracking_url: string | null;
+  status: string;
+  dispatched_at: string | null;
+  delivered_at: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+export type CancellationRefund = {
+  id: string;
+  order_id: string;
+  record_type: 'cancellation' | 'refund';
+  payment_id: string | null;
+  gateway_refund_id: string | null;
+  amount: number;
+  reason: string;
+  status: string;
+  initiated_by: string | null;
+  processed_at: string | null;
+  created_at: string;
+};
+
+export type PaymentRecord = {
+  id: string;
+  order_id: string;
+  gateway: string;
+  gateway_order_id: string | null;
+  gateway_payment_id: string | null;
+  amount: number;
+  currency: string;
+  status: string;
+  signature_verified: boolean | null;
+  payment_method_detail: string | null;
+  failure_reason: string | null;
+  created_at: string;
+};
+
+export type CustomizationJob = {
+  id: string;
+  order_item_id: string;
+  proof_status: 'pending_review' | 'approved' | 'revision_requested' | 'printed';
+  proof_path: string | null;
+  designer_notes: string | null;
+  reviewed_by: string | null;
+  reviewed_at: string | null;
+  updated_at: string;
+};
+
+export type InventoryMovement = {
+  id: string;
+  product_id: string;
+  variant_id: string | null;
+  order_id: string | null;
+  delta: number;
+  balance_after: number;
+  reason: string;
+  actor_id: string | null;
+  created_at: string;
+};
+
+export type NewsletterSubscriber = {
+  id: string;
+  email: string;
+  created_at: string;
+};
+
+export type AdminAuditLog = {
+  id: string;
+  actor_id: string | null;
+  actor_role: string;
+  action: string;
+  table_name: string;
+  record_id: string | null;
+  old_data: Record<string, unknown> | null;
+  new_data: Record<string, unknown> | null;
+  created_at: string;
 };
 
 export type WishlistItem = {

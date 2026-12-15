@@ -112,13 +112,13 @@ CREATE TABLE IF NOT EXISTS profiles (
 CREATE TABLE IF NOT EXISTS addresses (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   user_id uuid NOT NULL DEFAULT auth.uid() REFERENCES auth.users(id) ON DELETE CASCADE,
-  full_name text NOT NULL,
-  phone text NOT NULL,
-  line1 text NOT NULL,
-  line2 text,
-  city text NOT NULL,
-  state text NOT NULL,
-  pincode text NOT NULL,
+  full_name text NOT NULL CHECK (char_length(trim(full_name)) BETWEEN 1 AND 120),
+  phone text NOT NULL CHECK (regexp_replace(phone, '[[:space:]-]+', '', 'g') ~ '^[6-9][0-9]{9}$'),
+  line1 text NOT NULL CHECK (char_length(trim(line1)) BETWEEN 1 AND 250),
+  line2 text CHECK (line2 IS NULL OR char_length(line2) <= 250),
+  city text NOT NULL CHECK (char_length(trim(city)) BETWEEN 1 AND 100),
+  state text NOT NULL CHECK (char_length(trim(state)) BETWEEN 1 AND 100),
+  pincode text NOT NULL CHECK (pincode ~ '^[0-9]{6}$'),
   is_default boolean NOT NULL DEFAULT false,
   created_at timestamptz NOT NULL DEFAULT now()
 );
@@ -138,9 +138,9 @@ CREATE TABLE IF NOT EXISTS cart_items (
   user_id uuid NOT NULL DEFAULT auth.uid() REFERENCES auth.users(id) ON DELETE CASCADE,
   product_id uuid NOT NULL REFERENCES products(id) ON DELETE CASCADE,
   variant_id uuid REFERENCES product_variants(id) ON DELETE SET NULL,
-  quantity int NOT NULL DEFAULT 1 CHECK (quantity > 0),
+  quantity int NOT NULL DEFAULT 1 CHECK (quantity BETWEEN 1 AND 100),
   unit_price numeric(10,2) NOT NULL CHECK (unit_price >= 0),
-  customization jsonb,
+  customization jsonb CHECK (customization IS NULL OR pg_column_size(customization) <= 16384),
   created_at timestamptz NOT NULL DEFAULT now()
 );
 
@@ -282,10 +282,20 @@ BEGIN
 END $$;
 
 CREATE INDEX IF NOT EXISTS idx_orders_user ON orders(user_id);
+CREATE INDEX IF NOT EXISTS idx_orders_created_desc ON public.orders(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_orders_status_created ON public.orders(status, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_orders_unpaid_reservation
   ON public.orders(reservation_expires_at)
   WHERE payment_method = 'razorpay' AND stock_released_at IS NULL AND status = 'Pending';
 CREATE INDEX IF NOT EXISTS idx_order_items_order ON order_items(order_id);
+CREATE INDEX IF NOT EXISTS idx_order_items_product ON public.order_items(product_id);
+CREATE INDEX IF NOT EXISTS idx_wishlist_product ON public.wishlist_items(product_id);
+CREATE INDEX IF NOT EXISTS idx_reviews_product_approved
+  ON public.reviews(product_id, created_at DESC) WHERE approved = true;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_coupons_code_upper
+  ON public.coupons(upper(code));
+CREATE UNIQUE INDEX IF NOT EXISTS idx_addresses_one_default_per_user
+  ON public.addresses(user_id) WHERE is_default = true;
 CREATE INDEX IF NOT EXISTS idx_payments_order ON payments(order_id);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_payments_gateway_order_unique
   ON payments(gateway_order_id) WHERE gateway_order_id IS NOT NULL;
@@ -357,6 +367,31 @@ CREATE TRIGGER profiles_protect_columns
 BEFORE UPDATE ON public.profiles
 FOR EACH ROW EXECUTE FUNCTION public.protect_profile_columns();
 
+CREATE OR REPLACE FUNCTION public.enforce_single_default_address()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+BEGIN
+  IF NEW.is_default = true THEN
+    UPDATE public.addresses
+    SET is_default = false
+    WHERE user_id = NEW.user_id
+      AND is_default = true
+      AND id IS DISTINCT FROM NEW.id;
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS addresses_single_default ON public.addresses;
+CREATE TRIGGER addresses_single_default
+BEFORE INSERT OR UPDATE OF is_default ON public.addresses
+FOR EACH ROW
+WHEN (NEW.is_default = true)
+EXECUTE FUNCTION public.enforce_single_default_address();
+
 CREATE OR REPLACE FUNCTION public.sync_cart_item_price()
 RETURNS trigger
 LANGUAGE plpgsql
@@ -368,6 +403,7 @@ DECLARE
   v_product_stock int;
   v_variant_stock int;
   v_price_delta numeric(10,2) := 0;
+  v_img_path text;
 BEGIN
   IF TG_OP = 'UPDATE' AND current_user IN ('anon', 'authenticated') THEN
     IF NEW.user_id IS DISTINCT FROM OLD.user_id THEN
@@ -379,8 +415,24 @@ BEGIN
     RAISE EXCEPTION 'Quantity must be between 1 and 100';
   END IF;
 
-  IF NEW.customization IS NOT NULL AND pg_column_size(NEW.customization) > 16384 THEN
-    RAISE EXCEPTION 'Customization payload exceeds maximum size';
+  IF NEW.customization IS NOT NULL THEN
+    IF pg_column_size(NEW.customization) > 16384 THEN
+      RAISE EXCEPTION 'Customization payload exceeds maximum size';
+    END IF;
+    IF NEW.customization ? 'imagePaths' AND jsonb_typeof(NEW.customization->'imagePaths') = 'array' THEN
+      IF jsonb_array_length(NEW.customization->'imagePaths') > 5 THEN
+        RAISE EXCEPTION 'Maximum 5 design images allowed per customized item';
+      END IF;
+      FOR v_img_path IN
+        SELECT jsonb_array_elements_text(NEW.customization->'imagePaths')
+      LOOP
+        IF v_img_path NOT LIKE (NEW.user_id::text || '/%')
+           OR position('..' in v_img_path) > 0
+           OR v_img_path LIKE '%\%' THEN
+          RAISE EXCEPTION 'Unauthorized design image path';
+        END IF;
+      END LOOP;
+    END IF;
   END IF;
 
   SELECT base_price, active, stock
@@ -405,8 +457,13 @@ BEGIN
     IF NEW.quantity > v_variant_stock THEN
       RAISE EXCEPTION 'Requested quantity exceeds available stock';
     END IF;
-  ELSIF NEW.quantity > v_product_stock THEN
-    RAISE EXCEPTION 'Requested quantity exceeds available stock';
+  ELSE
+    IF EXISTS (SELECT 1 FROM public.product_variants pv WHERE pv.product_id = NEW.product_id) THEN
+      RAISE EXCEPTION 'Please select a product option before adding to cart';
+    END IF;
+    IF NEW.quantity > v_product_stock THEN
+      RAISE EXCEPTION 'Requested quantity exceeds available stock';
+    END IF;
   END IF;
 
   NEW.unit_price := GREATEST(0, v_base_price + COALESCE(v_price_delta, 0));
@@ -419,27 +476,46 @@ CREATE TRIGGER cart_items_sync_price
 BEFORE INSERT OR UPDATE ON public.cart_items
 FOR EACH ROW EXECUTE FUNCTION public.sync_cart_item_price();
 
+CREATE OR REPLACE FUNCTION public.recompute_product_rating(p_product_id uuid)
+RETURNS void
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+BEGIN
+  IF p_product_id IS NULL THEN
+    RETURN;
+  END IF;
+
+  UPDATE public.products p
+  SET rating = sub.avg_rating,
+      review_count = sub.cnt
+  FROM (
+    SELECT AVG(rating)::numeric(2,1) AS avg_rating, COUNT(*)::int AS cnt
+    FROM public.reviews
+    WHERE product_id = p_product_id AND approved = true
+  ) sub
+  WHERE p.id = p_product_id;
+END;
+$$;
+
 CREATE OR REPLACE FUNCTION public.refresh_product_rating()
 RETURNS trigger
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = public
 AS $$
-DECLARE
-  pid uuid;
 BEGIN
-  FOR pid IN
-    SELECT DISTINCT x.id FROM (VALUES (NEW.product_id), (OLD.product_id)) AS x(id) WHERE x.id IS NOT NULL
-  LOOP
-    UPDATE public.products p
-    SET rating = sub.avg_rating,
-        review_count = sub.cnt
-    FROM (
-      SELECT AVG(rating)::numeric(2,1) AS avg_rating, COUNT(*)::int AS cnt
-      FROM public.reviews WHERE product_id = pid AND approved = true
-    ) sub
-    WHERE p.id = pid;
-  END LOOP;
+  IF TG_OP = 'INSERT' THEN
+    PERFORM public.recompute_product_rating(NEW.product_id);
+  ELSIF TG_OP = 'DELETE' THEN
+    PERFORM public.recompute_product_rating(OLD.product_id);
+  ELSIF TG_OP = 'UPDATE' THEN
+    PERFORM public.recompute_product_rating(NEW.product_id);
+    IF OLD.product_id IS DISTINCT FROM NEW.product_id THEN
+      PERFORM public.recompute_product_rating(OLD.product_id);
+    END IF;
+  END IF;
   RETURN NULL;
 END;
 $$;
@@ -474,12 +550,34 @@ CREATE TRIGGER reviews_protect_moderation
 BEFORE INSERT OR UPDATE ON public.reviews
 FOR EACH ROW EXECUTE FUNCTION public.protect_review_moderation();
 
+CREATE OR REPLACE FUNCTION public.order_status_rank(p_status text)
+RETURNS int
+LANGUAGE sql
+IMMUTABLE
+SET search_path = public
+AS $$
+  SELECT CASE p_status
+    WHEN 'Pending' THEN 1
+    WHEN 'Confirmed' THEN 2
+    WHEN 'Processing' THEN 3
+    WHEN 'Customization in Progress' THEN 4
+    WHEN 'Ready to Ship' THEN 5
+    WHEN 'Shipped' THEN 6
+    WHEN 'Out for Delivery' THEN 7
+    WHEN 'Delivered' THEN 8
+    ELSE 0
+  END;
+$$;
+
 -- SECURITY INVOKER so current_user reflects client role vs service_role / postgres
 CREATE OR REPLACE FUNCTION public.guard_order_updates()
 RETURNS trigger
 LANGUAGE plpgsql
 SET search_path = public
 AS $$
+DECLARE
+  v_old_rank int;
+  v_new_rank int;
 BEGIN
   IF current_user IN ('anon', 'authenticated') THEN
     IF NEW.id IS DISTINCT FROM OLD.id
@@ -508,14 +606,38 @@ BEGIN
       IF NOT (OLD.status = 'Pending' AND OLD.payment_status <> 'paid' AND NEW.status = 'Cancelled') THEN
         RAISE EXCEPTION 'Unauthorized order status change';
       END IF;
-    ELSE
-      IF OLD.status = 'Refunded' AND NEW.status IS DISTINCT FROM OLD.status THEN
+    ELSIF NEW.status IS DISTINCT FROM OLD.status THEN
+      IF OLD.status = 'Refunded' THEN
         RAISE EXCEPTION 'Cannot change status of a refunded order';
       END IF;
       IF OLD.stock_released_at IS NOT NULL
-         AND NEW.status IS DISTINCT FROM OLD.status
          AND NEW.status NOT IN ('Cancelled', 'Refund Initiated', 'Refunded') THEN
         RAISE EXCEPTION 'Cannot reactivate order after reserved inventory has been released';
+      END IF;
+      IF NEW.payment_method = 'razorpay'
+         AND NEW.payment_status <> 'paid'
+         AND NEW.status <> 'Cancelled' THEN
+        RAISE EXCEPTION 'Cannot advance unpaid Razorpay order beyond Pending';
+      END IF;
+      IF NEW.status IN ('Refund Initiated', 'Refunded')
+         AND OLD.payment_status NOT IN ('paid', 'refunded') THEN
+        RAISE EXCEPTION 'Cannot initiate or mark refund for an unpaid order';
+      END IF;
+      IF OLD.status = 'Cancelled' AND NEW.status NOT IN ('Refund Initiated', 'Refunded') THEN
+        RAISE EXCEPTION 'Cannot reopen a cancelled order';
+      END IF;
+      IF OLD.status = 'Refund Initiated' AND NEW.status NOT IN ('Refunded', 'Delivered') THEN
+        RAISE EXCEPTION 'Invalid transition from Refund Initiated';
+      END IF;
+
+      v_old_rank := public.order_status_rank(OLD.status);
+      v_new_rank := public.order_status_rank(NEW.status);
+
+      IF v_old_rank > 0 AND v_new_rank > 0 AND v_new_rank < v_old_rank THEN
+        RAISE EXCEPTION 'Cannot move order backward from % to %', OLD.status, NEW.status;
+      END IF;
+      IF OLD.status = 'Delivered' AND NEW.status = 'Cancelled' THEN
+        RAISE EXCEPTION 'Delivered orders cannot be marked Cancelled; initiate a refund instead';
       END IF;
     END IF;
   END IF;
@@ -614,6 +736,10 @@ BEGIN
 
   IF v_order.status = 'Cancelled' AND p_payment_status = 'paid' THEN
     RAISE EXCEPTION 'Cannot mark a cancelled order as paid';
+  END IF;
+
+  IF p_payment_status = 'refunded' AND v_order.payment_status NOT IN ('paid', 'refunded') THEN
+    RAISE EXCEPTION 'Cannot mark an uncollected COD order as refunded';
   END IF;
 
   UPDATE public.orders
@@ -795,6 +921,12 @@ BEGIN
         END IF;
       END IF;
     END LOOP;
+
+    IF v_order.coupon_code IS NOT NULL THEN
+      UPDATE public.coupons
+      SET used_count = used_count + 1
+      WHERE upper(code) = upper(v_order.coupon_code);
+    END IF;
   END IF;
 
   UPDATE public.payments
@@ -999,7 +1131,7 @@ BEGIN
 
     UPDATE public.coupons
     SET used_count = used_count + 1
-    WHERE id = v_coupon.id;
+    WHERE public.coupons.id = v_coupon.id;
   END IF;
 
   v_after_discount := v_subtotal - v_discount;
@@ -1091,7 +1223,7 @@ BEGIN
       v_unit_price,
       v_item.quantity,
       v_item.customization,
-      v_item.customization->'imageUrls'->>0
+      COALESCE(v_item.customization->'imagePaths'->>0, v_item.customization->'imageUrls'->>0)
     );
 
     IF v_item.variant_id IS NOT NULL THEN
@@ -1321,9 +1453,12 @@ REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.is_admin() FROM PUBLIC, anon;
 REVOKE ALL ON FUNCTION public.handle_new_user() FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.protect_profile_columns() FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.enforce_single_default_address() FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.sync_cart_item_price() FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.recompute_product_rating(uuid) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.refresh_product_rating() FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.protect_review_moderation() FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.order_status_rank(text) FROM PUBLIC, anon;
 REVOKE ALL ON FUNCTION public.guard_order_updates() FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.restore_order_stock_once(uuid) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.restore_order_stock_on_cancel() FROM PUBLIC, anon, authenticated;
@@ -1333,6 +1468,7 @@ REVOKE ALL ON FUNCTION public.create_order(jsonb, text, text) FROM PUBLIC, anon;
 REVOKE ALL ON FUNCTION public.admin_update_cod_payment_status(uuid, text) FROM PUBLIC, anon;
 
 GRANT EXECUTE ON FUNCTION public.is_admin() TO authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.order_status_rank(text) TO authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.create_order(jsonb, text, text) TO authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.admin_update_cod_payment_status(uuid, text) TO authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.release_expired_razorpay_reservations() TO service_role;
@@ -1358,6 +1494,20 @@ ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE ALL ON FUNCTIONS FROM PUBLIC, a
 ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO service_role;
 ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON SEQUENCES TO service_role;
 ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON FUNCTIONS TO service_role;
+
+-- Enable Realtime for cart_items when supabase_realtime publication exists
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_publication WHERE pubname = 'supabase_realtime')
+     AND NOT EXISTS (
+       SELECT 1 FROM pg_publication_tables
+       WHERE pubname = 'supabase_realtime' AND schemaname = 'public' AND tablename = 'cart_items'
+     ) THEN
+    ALTER PUBLICATION supabase_realtime ADD TABLE public.cart_items;
+  END IF;
+EXCEPTION WHEN OTHERS THEN
+  NULL;
+END $$;
 
 -- Schedule background expiry sweep when pg_cron is enabled
 DO $$

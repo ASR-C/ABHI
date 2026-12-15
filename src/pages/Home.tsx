@@ -1,11 +1,10 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { ArrowRight, Star, Plus, Minus, ChevronDown, ShieldCheck, Truck, Sparkles, Gift } from 'lucide-react';
+import { ArrowRight, Star, Plus, Minus, ShieldCheck, Truck, Sparkles, Gift } from 'lucide-react';
 import { Reveal, SectionHeading } from '@/components/Reveal';
 import { ProductCard } from '@/components/ProductCard';
 import { fetchProducts, fetchCategories, fetchApprovedTestimonials, fetchFaqs } from '@/lib/services';
-import { useCart } from '@/lib/cart';
-import { formatINR } from '@/lib/utils';
+import { formatINR, isValidEmail } from '@/lib/utils';
 import type { Category, Product, Testimonial } from '@/types';
 import { supabase } from '@/lib/supabase';
 import type { Faq } from './Faq';
@@ -25,7 +24,7 @@ export function Home() {
     (async () => {
       try {
         const [p, c, t, f] = await Promise.all([
-          fetchProducts({ sort: 'featured' }),
+          fetchProducts({ sort: 'featured', limit: 12 }),
           fetchCategories(),
           fetchApprovedTestimonials(),
           fetchFaqs(),
@@ -311,14 +310,28 @@ function FaqItem({ question, answer, defaultOpen }: { question: string; answer: 
 
 export function Newsletter() {
   const [email, setEmail] = useState('');
-  const [status, setStatus] = useState<'idle' | 'done'>('idle');
-  const { addToCart } = useCart();
+  const [status, setStatus] = useState<'idle' | 'submitting' | 'done'>('idle');
+  const [message, setMessage] = useState<string | null>(null);
 
   async function subscribe(e: React.FormEvent) {
     e.preventDefault();
-    if (!email.includes('@')) return;
-    // stored as a marketing subscriber; a real order-free lead record
-    await supabase.from('newsletter_subscribers').insert({ email: email.trim() });
+    const cleaned = email.trim().toLowerCase();
+    if (!isValidEmail(cleaned)) {
+      setMessage('Please enter a valid email address.');
+      return;
+    }
+    setStatus('submitting');
+    setMessage(null);
+    const { error } = await supabase.from('newsletter_subscribers').insert({ email: cleaned });
+    if (error) {
+      setStatus('idle');
+      if (error.code === '23505') {
+        setMessage('You are already on our newsletter list.');
+      } else {
+        setMessage('Could not subscribe right now. Please try again.');
+      }
+      return;
+    }
     setStatus('done');
     setEmail('');
   }
@@ -343,9 +356,12 @@ export function Newsletter() {
                 placeholder="Your email address"
                 className="flex-1 border border-ivory/20 bg-transparent px-4 py-3 text-sm text-ivory placeholder:text-ivory/40 outline-none focus:border-bronze-light"
               />
-              <button type="submit" className="btn-gold px-6">Subscribe</button>
+              <button type="submit" disabled={status === 'submitting'} className="btn-gold px-6">
+                {status === 'submitting' ? 'Saving...' : 'Subscribe'}
+              </button>
             </form>
           )}
+          {message && <p className="mt-3 text-xs text-bronze-light">{message}</p>}
           <p className="mt-6 text-xs text-ivory/40">
             Questions? WhatsApp us — we reply within a few hours. {formatINR(0) && ''}
           </p>

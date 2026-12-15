@@ -23,6 +23,10 @@ export function isValidPincode(pin: string): boolean {
   return /^\d{6}$/.test(pin);
 }
 
+export function isValidEmail(email: string): boolean {
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim());
+}
+
 // 6-digit PINs map to 8 postal zones; all standard pincodes are serviceable
 // for 5-7 day delivery. Free shipping above Rs 999, otherwise Rs 79.
 export function shippingFeeFor(subtotal: number, pincode: string): number {
@@ -49,4 +53,24 @@ export function generateOrderNumber(): string {
   const ts = Date.now().toString(36).toUpperCase().slice(-6);
   const rand = Math.random().toString(36).toUpperCase().slice(2, 5);
   return `AE-${ts}${rand}`;
+}
+
+const RECENT_KEY = 'ae-recently-viewed';
+
+export function getRecentlyViewed(): string[] {
+  try {
+    return JSON.parse(localStorage.getItem(RECENT_KEY) ?? '[]');
+  } catch {
+    return [];
+  }
+}
+
+export function pushRecentlyViewed(slug: string) {
+  try {
+    const current = getRecentlyViewed().filter((s) => s !== slug);
+    current.unshift(slug);
+    localStorage.setItem(RECENT_KEY, JSON.stringify(current.slice(0, 8)));
+  } catch {
+    // storage unavailable
+  }
 }

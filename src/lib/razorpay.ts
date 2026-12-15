@@ -75,10 +75,13 @@ export type RazorpayApiResponse = {
   verified?: boolean;
   alreadyPaid?: boolean;
   cancelled?: boolean;
+  refunded?: boolean;
+  alreadyRefunded?: boolean;
+  refundId?: string | null;
 };
 
 export async function invokeRazorpay(
-  action: 'create' | 'verify' | 'fail' | 'cancel',
+  action: 'create' | 'verify' | 'fail' | 'cancel' | 'refund',
   payload: Record<string, unknown>
 ): Promise<{ ok: boolean; status: number; data: RazorpayApiResponse }> {
   const {

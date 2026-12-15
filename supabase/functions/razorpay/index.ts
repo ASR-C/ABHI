@@ -88,12 +88,26 @@ Deno.serve(async (req: Request) => {
       return json({ error: 'Failed to load order' }, 500);
     }
     if (!order) return json({ error: 'Order not found' }, 404);
-    if (order.user_id !== user.id) return json({ error: 'Forbidden' }, 403);
+    const pathname = new URL(req.url).pathname.replace(/\/+$/, '');
+    const isRefundRoute = pathname.endsWith('/refund');
+
+    // Order must belong to caller unless an administrator initiates /refund
+    if (isRefundRoute) {
+      const { data: profile, error: profErr } = await supabaseAdmin
+        .from('profiles')
+        .select('is_admin')
+        .eq('id', user.id)
+        .maybeSingle();
+      if (profErr || !profile?.is_admin) {
+        return json({ error: 'Forbidden: admin access required' }, 403);
+      }
+    } else if (order.user_id !== user.id) {
+      return json({ error: 'Forbidden' }, 403);
+    }
+
     if (order.payment_method !== 'razorpay') {
       return json({ error: 'Order is not a Razorpay order' }, 400);
     }
-
-    const pathname = new URL(req.url).pathname.replace(/\/+$/, '');
 
     // -------- Cancel unpaid order explicitly --------
     if (pathname.endsWith('/cancel')) {
@@ -140,11 +154,13 @@ Deno.serve(async (req: Request) => {
 
       const razorpayOrderId =
         typeof body.razorpay_order_id === 'string' ? body.razorpay_order_id : order.payment_reference;
+      const failureReason =
+        typeof body.reason === 'string' && body.reason.trim() ? body.reason.trim().slice(0, 500) : null;
 
       if (razorpayOrderId && order.payment_reference === razorpayOrderId) {
         const { error: payFailErr } = await supabaseAdmin
           .from('payments')
-          .update({ status: 'failed' })
+          .update({ status: 'failed', failure_reason: failureReason })
           .eq('order_id', order.id)
           .eq('gateway_order_id', razorpayOrderId)
           .neq('status', 'paid');
@@ -175,6 +191,94 @@ Deno.serve(async (req: Request) => {
         { error: 'Payment gateway is not configured yet. Use Cash on Delivery or contact support.' },
         503
       );
+    }
+
+    // -------- Admin Razorpay refund --------
+    if (isRefundRoute) {
+      if (order.payment_status === 'refunded') {
+        return json({ refunded: true, alreadyRefunded: true });
+      }
+      if (order.payment_status !== 'paid') {
+        return json({ error: 'Only paid Razorpay orders can be refunded' }, 409);
+      }
+
+      const { data: paidPayment, error: paidLookupErr } = await supabaseAdmin
+        .from('payments')
+        .select('id, gateway_payment_id, amount')
+        .eq('order_id', order.id)
+        .eq('status', 'paid')
+        .not('gateway_payment_id', 'is', null)
+        .maybeSingle();
+      if (paidLookupErr || !paidPayment?.gateway_payment_id) {
+        console.error('Paid payment row missing for refund', paidLookupErr);
+        return json({ error: 'Captured Razorpay payment record not found for order' }, 404);
+      }
+
+      const refundReason =
+        typeof body.reason === 'string' && body.reason.trim()
+          ? body.reason.trim().slice(0, 300)
+          : 'Refund initiated by administrator';
+      const refundPaise = Math.round(Number(order.total) * 100);
+      const auth = btoa(`${keyId}:${keySecret}`);
+
+      const refundRes = await fetch(
+        `https://api.razorpay.com/v1/payments/${encodeURIComponent(paidPayment.gateway_payment_id)}/refund`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Basic ${auth}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            amount: refundPaise,
+            notes: { order_number: order.order_number, reason: refundReason },
+          }),
+        }
+      );
+
+      if (!refundRes.ok) {
+        const detail = await refundRes.text();
+        console.error('Razorpay refund API error', detail);
+        return json({ error: 'Razorpay refund request failed' }, 502);
+      }
+
+      const rzpRefund = await refundRes.json();
+      const refundId = typeof rzpRefund?.id === 'string' ? rzpRefund.id : null;
+
+      const { error: payRefundErr } = await supabaseAdmin
+        .from('payments')
+        .update({ status: 'refunded' })
+        .eq('id', paidPayment.id);
+      if (payRefundErr) {
+        console.error('Failed to mark payment refunded', payRefundErr);
+        return json({ error: 'Failed to update payment status' }, 500);
+      }
+
+      const { error: orderRefundErr } = await supabaseAdmin
+        .from('orders')
+        .update({ status: 'Refunded', payment_status: 'refunded' })
+        .eq('id', order.id);
+      if (orderRefundErr) {
+        console.error('Failed to mark order refunded', orderRefundErr);
+        return json({ error: 'Failed to update order status' }, 500);
+      }
+
+      const { error: refundLogErr } = await supabaseAdmin.from('cancellations_and_refunds').insert({
+        order_id: order.id,
+        record_type: 'refund',
+        payment_id: paidPayment.id,
+        gateway_refund_id: refundId,
+        amount: Number(order.total),
+        reason: refundReason,
+        status: 'processed',
+        initiated_by: user.id,
+        processed_at: new Date().toISOString(),
+      });
+      if (refundLogErr && refundLogErr.code !== '23505') {
+        console.error('Failed to record refund row', refundLogErr);
+      }
+
+      return json({ refunded: true, refundId });
     }
 
     // -------- Create (or reuse) Razorpay order --------

@@ -50,7 +50,20 @@ TO authenticated
 USING (
   bucket_id = 'design-uploads'
   AND (
-    (storage.foldername(name))[1] = auth.uid()::text
-    OR public.is_admin()
+    public.is_admin()
+    OR (
+      (storage.foldername(name))[1] = auth.uid()::text
+      AND NOT EXISTS (
+        SELECT 1
+        FROM public.order_items oi
+        JOIN public.orders o ON o.id = oi.order_id
+        WHERE o.user_id = auth.uid()
+          AND o.status <> 'Cancelled'
+          AND (
+            oi.customization_image_url = name
+            OR (oi.customization->'imagePaths') ? name
+          )
+      )
+    )
   )
 );

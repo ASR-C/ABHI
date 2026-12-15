@@ -3,7 +3,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import { Trash2, Minus, Plus, ArrowRight, Tag, Truck } from 'lucide-react';
 import { useCart } from '@/lib/cart';
 import { useAuth } from '@/lib/auth';
-import { fetchCoupons } from '@/lib/services';
+import { fetchCoupons, hasActiveNonCancelledOrders, validateCouponForSubtotal } from '@/lib/services';
 import { formatINR, discountFor, gstOn } from '@/lib/utils';
 import type { Coupon } from '@/types';
 
@@ -17,6 +17,7 @@ export function Cart() {
   const [applied, setApplied] = useState<Coupon | null>(null);
   const [couponError, setCouponError] = useState<string | null>(null);
   const [cartError, setCartError] = useState<string | null>(null);
+  const [hasPriorOrder, setHasPriorOrder] = useState(false);
 
   async function handleQuantityChange(itemId: string, nextQty: number) {
     setCartError(null);
@@ -40,6 +41,11 @@ export function Cart() {
     fetchCoupons().then(setCoupons).catch(() => null);
   }, []);
 
+  useEffect(() => {
+    if (!user) return;
+    hasActiveNonCancelledOrders(user.id).then(setHasPriorOrder).catch(() => null);
+  }, [user]);
+
   const discount = applied ? discountFor(applied, subtotal) : 0;
   const afterDiscount = subtotal - discount;
   const shipping = afterDiscount >= 999 ? 0 : afterDiscount > 0 ? 79 : 0;
@@ -48,16 +54,13 @@ export function Cart() {
 
   function applyCoupon() {
     const found = coupons.find((c) => c.code.toLowerCase() === code.trim().toLowerCase() && c.active);
-    if (!found) {
-      setCouponError('That code is not valid.');
+    const err = validateCouponForSubtotal(found, subtotal, hasPriorOrder);
+    if (err) {
+      setCouponError(err);
       setApplied(null);
       return;
     }
-    if (subtotal < found.min_order_value) {
-      setCouponError(`Minimum order of ${formatINR(found.min_order_value)} required for this code.`);
-      return;
-    }
-    setApplied(found);
+    setApplied(found!);
     setCouponError(null);
   }
 

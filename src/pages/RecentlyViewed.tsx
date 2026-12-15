@@ -1,53 +1,41 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
+import { supabase } from '@/lib/supabase';
+import { getRecentlyViewed } from '@/lib/utils';
 
-const RECENT_KEY = 'ae-recently-viewed';
-
-export function getRecentlyViewed(): string[] {
-  try {
-    return JSON.parse(localStorage.getItem(RECENT_KEY) ?? '[]');
-  } catch {
-    return [];
-  }
-}
-
-export function pushRecentlyViewed(slug: string) {
-  try {
-    const current = getRecentlyViewed().filter((s) => s !== slug);
-    current.unshift(slug);
-    localStorage.setItem(RECENT_KEY, JSON.stringify(current.slice(0, 8)));
-  } catch {
-    // storage unavailable
-  }
-}
+type RecentProductRow = {
+  slug: string;
+  name: string;
+  base_price: number;
+  product_images?: Array<{ url: string; sort_order: number }> | null;
+};
 
 export function RecentlyViewed() {
   const [slugs, setSlugs] = useState<string[]>([]);
   const [products, setProducts] = useState<{ slug: string; name: string; price: number; image: string | null }[]>([]);
 
   useEffect(() => {
-    const recent = getRecentlyViewed();
-    setSlugs(recent);
+    setSlugs(getRecentlyViewed());
   }, []);
 
   useEffect(() => {
     if (slugs.length === 0) return;
     (async () => {
-      const { supabase } = await import('@/lib/supabase');
-      const { data } = await supabase
+      const { data, error } = await supabase
         .from('products')
         .select('slug, name, base_price, product_images(url, sort_order)')
         .eq('active', true)
         .in('slug', slugs);
-      if (!data) return;
+      if (error || !data) return;
+      const rows = data as RecentProductRow[];
       const ordered = slugs
-        .map((s) => data.find((d: any) => d.slug === s))
-        .filter(Boolean)
-        .map((p: any) => ({
+        .map((s) => rows.find((d) => d.slug === s))
+        .filter((p): p is RecentProductRow => Boolean(p))
+        .map((p) => ({
           slug: p.slug,
           name: p.name,
           price: p.base_price,
-          image: p.product_images?.slice().sort((a: any, b: any) => a.sort_order - b.sort_order)[0]?.url ?? null,
+          image: p.product_images?.slice().sort((a, b) => a.sort_order - b.sort_order)[0]?.url ?? null,
         }));
       setProducts(ordered);
     })();

@@ -3,11 +3,16 @@ import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { Loader2 } from 'lucide-react';
 import { useAuth } from '@/lib/auth';
 
+function safeRedirectPath(raw: string | null): string {
+  if (!raw || !raw.startsWith('/') || raw.startsWith('//')) return '/';
+  return raw;
+}
+
 export function Login() {
   const { signIn } = useAuth();
   const navigate = useNavigate();
   const [params] = useSearchParams();
-  const next = params.get('next') ?? '/';
+  const next = safeRedirectPath(params.get('next'));
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -58,12 +63,13 @@ export function Signup() {
   const { signUp } = useAuth();
   const navigate = useNavigate();
   const [params] = useSearchParams();
-  const next = params.get('next') ?? '/';
+  const next = safeRedirectPath(params.get('next'));
 
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const [needsConfirmation, setNeedsConfirmation] = useState(false);
   const [busy, setBusy] = useState(false);
 
   async function submit(e: React.FormEvent) {
@@ -74,9 +80,10 @@ export function Signup() {
     }
     setBusy(true);
     setError(null);
-    const { error: err } = await signUp(email, password, fullName);
+    const { error: err, needsEmailConfirmation } = await signUp(email, password, fullName);
     setBusy(false);
     if (err) setError(err);
+    else if (needsEmailConfirmation) setNeedsConfirmation(true);
     else navigate(next);
   }
 
@@ -86,24 +93,37 @@ export function Signup() {
         <p className="eyebrow mb-3">Join Us</p>
         <h1 className="font-serif text-3xl font-medium">Create Account</h1>
       </div>
-      <form onSubmit={submit} className="space-y-5">
-        <div>
-          <label className="label-field">Full Name</label>
-          <input required value={fullName} onChange={(e) => setFullName(e.target.value)} className="input-field" placeholder="Your name" />
+      {needsConfirmation ? (
+        <div className="border border-charcoal/15 bg-white p-6 text-center text-sm leading-relaxed text-charcoal/80">
+          <p className="font-medium text-charcoal">Confirm your email address</p>
+          <p className="mt-2">
+            We sent a verification link to <span className="font-medium">{email}</span>. Open the link in your inbox
+            to activate your account, then sign in.
+          </p>
+          <Link to={`/login?next=${encodeURIComponent(next)}`} className="btn-primary mt-6 w-full">
+            Go to Sign In
+          </Link>
         </div>
-        <div>
-          <label className="label-field">Email</label>
-          <input type="email" required value={email} onChange={(e) => setEmail(e.target.value)} className="input-field" placeholder="you@example.com" />
-        </div>
-        <div>
-          <label className="label-field">Password</label>
-          <input type="password" required minLength={6} value={password} onChange={(e) => setPassword(e.target.value)} className="input-field" placeholder="At least 6 characters" />
-        </div>
-        {error && <p className="text-sm text-red-700">{error}</p>}
-        <button type="submit" disabled={busy} className="btn-primary w-full">
-          {busy ? <Loader2 size={15} className="animate-spin" /> : 'Create Account'}
-        </button>
-      </form>
+      ) : (
+        <form onSubmit={submit} className="space-y-5">
+          <div>
+            <label className="label-field">Full Name</label>
+            <input required value={fullName} onChange={(e) => setFullName(e.target.value)} className="input-field" placeholder="Your name" />
+          </div>
+          <div>
+            <label className="label-field">Email</label>
+            <input type="email" required value={email} onChange={(e) => setEmail(e.target.value)} className="input-field" placeholder="you@example.com" />
+          </div>
+          <div>
+            <label className="label-field">Password</label>
+            <input type="password" required minLength={6} value={password} onChange={(e) => setPassword(e.target.value)} className="input-field" placeholder="At least 6 characters" />
+          </div>
+          {error && <p className="text-sm text-red-700">{error}</p>}
+          <button type="submit" disabled={busy} className="btn-primary w-full">
+            {busy ? <Loader2 size={15} className="animate-spin" /> : 'Create Account'}
+          </button>
+        </form>
+      )}
       <p className="mt-6 text-center text-sm">
         Already have an account?{' '}
         <Link to={`/login?next=${encodeURIComponent(next)}`} className="text-bronze hover:text-bronze-dark transition-colors">
@@ -156,6 +176,92 @@ export function ForgotPassword() {
       <p className="mt-6 text-center text-sm">
         <Link to="/login" className="text-bronze hover:text-bronze-dark transition-colors">Back to sign in</Link>
       </p>
+    </div>
+  );
+}
+
+export function ResetPassword() {
+  const { session, loading, updatePassword } = useAuth();
+  const navigate = useNavigate();
+  const [password, setPassword] = useState('');
+  const [confirm, setConfirm] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const [done, setDone] = useState(false);
+  const [busy, setBusy] = useState(false);
+
+  async function submit(e: React.FormEvent) {
+    e.preventDefault();
+    if (password.length < 6) {
+      setError('Password must be at least 6 characters.');
+      return;
+    }
+    if (password !== confirm) {
+      setError('Passwords do not match.');
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    const { error: err } = await updatePassword(password);
+    setBusy(false);
+    if (err) {
+      setError(err);
+      return;
+    }
+    setDone(true);
+    setTimeout(() => navigate('/account'), 1500);
+  }
+
+  return (
+    <div className="container-page max-w-md py-16 sm:py-24">
+      <div className="text-center mb-10">
+        <p className="eyebrow mb-3">Account Recovery</p>
+        <h1 className="font-serif text-3xl font-medium">Set New Password</h1>
+      </div>
+      {loading ? (
+        <div className="h-40 animate-pulse bg-beige" />
+      ) : done ? (
+        <div className="border border-charcoal/15 bg-white p-6 text-center text-sm text-charcoal/80">
+          Your password has been updated. Redirecting to your account...
+        </div>
+      ) : !session ? (
+        <div className="border border-charcoal/15 bg-white p-6 text-center text-sm leading-relaxed text-charcoal/70">
+          <p>This password reset link is missing, invalid, or has expired.</p>
+          <Link to="/forgot-password" className="btn-primary mt-6 w-full">
+            Request a New Link
+          </Link>
+        </div>
+      ) : (
+        <form onSubmit={submit} className="space-y-5">
+          <div>
+            <label className="label-field">New Password</label>
+            <input
+              type="password"
+              required
+              minLength={6}
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              className="input-field"
+              placeholder="At least 6 characters"
+            />
+          </div>
+          <div>
+            <label className="label-field">Confirm New Password</label>
+            <input
+              type="password"
+              required
+              minLength={6}
+              value={confirm}
+              onChange={(e) => setConfirm(e.target.value)}
+              className="input-field"
+              placeholder="Re-enter your password"
+            />
+          </div>
+          {error && <p className="text-sm text-red-700">{error}</p>}
+          <button type="submit" disabled={busy} className="btn-primary w-full">
+            {busy ? <Loader2 size={15} className="animate-spin" /> : 'Update Password'}
+          </button>
+        </form>
+      )}
     </div>
   );
 }

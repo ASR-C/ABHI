@@ -157,17 +157,20 @@ FROM products p,
 WHERE p.slug = 'wooden-photo-frame'
 AND NOT EXISTS (SELECT 1 FROM product_variants pv WHERE pv.product_id = p.id);
 
-INSERT INTO coupons (code, discount_type, discount_value, min_order_value, active) VALUES
-  ('WELCOME10', 'percent', 10, 499, true),
-  ('FIRSTGIFT100', 'fixed', 100, 999, true),
-  ('FESTIVE15', 'percent', 15, 1499, true)
+INSERT INTO coupons (code, discount_type, discount_value, min_order_value, active, first_order_only) VALUES
+  ('WELCOME10', 'percent', 10, 499, true, false),
+  ('FIRSTGIFT100', 'fixed', 100, 999, true, true),
+  ('FESTIVE15', 'percent', 15, 1499, true, false)
 ON CONFLICT (code) DO NOTHING;
 
-INSERT INTO faqs (question, answer, sort_order) VALUES
+INSERT INTO faqs (question, answer, sort_order)
+SELECT v.question, v.answer, v.sort_order
+FROM (VALUES
   ('How does product customization work?', 'Open any customizable product, upload your photo or design, add names or messages, and watch the live preview update. Your design is saved with the cart item and shared with our production team when you place the order.', 1),
   ('What image files can I upload?', 'JPG, PNG, WEBP and GIF files up to 10 MB. For the sharpest prints we recommend images of at least 1000 pixels on the longer side.', 2),
   ('How long do customized orders take?', 'Customization takes 2-3 working days and shipping adds 3-5 working days depending on your PIN code. You can track every stage from your account.', 3),
   ('Do you offer Cash on Delivery?', 'Yes, Cash on Delivery is available across India for orders up to Rs 5,000. UPI, debit and credit cards are processed securely through Razorpay.', 4),
   ('Can I return a customized product?', 'Customized products can be returned only if they arrive damaged, defective or differ from the approved preview. Non-customized items can be returned within 7 days of delivery.', 5),
   ('Do you take bulk or corporate orders?', 'Yes. For bulk merchandise, corporate gifting and event orders, WhatsApp us at +91 98765 43210 or email hello@abhishreeenterprises.in for a custom quote.', 6)
-ON CONFLICT (id) DO NOTHING;
+) AS v(question, answer, sort_order)
+WHERE NOT EXISTS (SELECT 1 FROM public.faqs f WHERE f.question = v.question);

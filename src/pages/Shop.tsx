@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { SlidersHorizontal, X } from 'lucide-react';
 import { ProductCard } from '@/components/ProductCard';
@@ -13,6 +13,8 @@ const SORT_OPTIONS = [
   { value: 'price-desc', label: 'Price: High to Low' },
 ];
 
+const PAGE_SIZE = 24;
+
 export function Shop() {
   const [params, setParams] = useSearchParams();
   const categorySlug = params.get('category') ?? '';
@@ -22,6 +24,8 @@ export function Shop() {
   const [categories, setCategories] = useState<Category[]>([]);
   const [products, setProducts] = useState<Product[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [hasMore, setHasMore] = useState(false);
   const [maxPrice, setMaxPrice] = useState('');
   const [inStockOnly, setInStockOnly] = useState(false);
   const [filtersOpen, setFiltersOpen] = useState(false);
@@ -32,24 +36,50 @@ export function Shop() {
 
   useEffect(() => {
     setLoading(true);
-    fetchProducts({ categorySlug: categorySlug || undefined, search: search || undefined, sort })
+    const cap = Number(maxPrice);
+    fetchProducts({
+      categorySlug: categorySlug || undefined,
+      search: search || undefined,
+      sort,
+      maxPrice: cap > 0 ? cap : undefined,
+      inStockOnly,
+      limit: PAGE_SIZE + 1,
+      offset: 0,
+    })
       .then((p) => {
-        setProducts(p);
+        setHasMore(p.length > PAGE_SIZE);
+        setProducts(p.slice(0, PAGE_SIZE));
         setLoading(false);
       })
       .catch((e) => {
         console.error(e);
         setLoading(false);
       });
-  }, [categorySlug, search, sort]);
+  }, [categorySlug, search, sort, maxPrice, inStockOnly]);
 
-  const visible = useMemo(() => {
-    let list = products;
+  async function loadMore() {
+    setLoadingMore(true);
     const cap = Number(maxPrice);
-    if (cap > 0) list = list.filter((p) => p.base_price <= cap);
-    if (inStockOnly) list = list.filter((p) => p.stock > 0);
-    return list;
-  }, [products, maxPrice, inStockOnly]);
+    try {
+      const next = await fetchProducts({
+        categorySlug: categorySlug || undefined,
+        search: search || undefined,
+        sort,
+        maxPrice: cap > 0 ? cap : undefined,
+        inStockOnly,
+        limit: PAGE_SIZE + 1,
+        offset: products.length,
+      });
+      setHasMore(next.length > PAGE_SIZE);
+      setProducts((prev) => [...prev, ...next.slice(0, PAGE_SIZE)]);
+    } catch (e) {
+      console.error(e);
+    } finally {
+      setLoadingMore(false);
+    }
+  }
+
+  const visible = products;
 
   function setParam(key: string, value: string) {
     const next = new URLSearchParams(params);
@@ -155,13 +185,22 @@ export function Shop() {
               <p className="mt-2 text-sm text-charcoal/60">Try clearing the price filter or browsing another category.</p>
             </div>
           ) : (
-            <div className="grid grid-cols-2 gap-4 sm:gap-6 lg:grid-cols-3">
-              {visible.map((p, i) => (
-                <Reveal key={p.id} delay={Math.min(i, 5) * 50}>
-                  <ProductCard product={p} />
-                </Reveal>
-              ))}
-            </div>
+            <>
+              <div className="grid grid-cols-2 gap-4 sm:gap-6 lg:grid-cols-3">
+                {visible.map((p, i) => (
+                  <Reveal key={p.id} delay={Math.min(i, 5) * 50}>
+                    <ProductCard product={p} />
+                  </Reveal>
+                ))}
+              </div>
+              {hasMore && (
+                <div className="mt-10 text-center">
+                  <button onClick={loadMore} disabled={loadingMore} className="btn-outline">
+                    {loadingMore ? 'Loading...' : 'Load More Products'}
+                  </button>
+                </div>
+              )}
+            </>
           )}
         </div>
       </div>
