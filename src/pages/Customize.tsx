@@ -84,7 +84,7 @@ export function Customize() {
         const p = await fetchProductBySlug(slug);
         setProduct(p);
         if (p) {
-          document.title = `Customize ${p.name} — Abhishree Enterprises`;
+          document.title = `Customize ${p.name} — Abhishri Enterprises`;
         }
       } catch (e) {
         console.error(e);

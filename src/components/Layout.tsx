@@ -82,7 +82,7 @@ export function Header() {
         </button>
 
         <Link to="/" className="flex flex-col items-start leading-none">
-          <span className="font-serif text-lg sm:text-xl font-medium tracking-wide">ABHISHREE</span>
+          <span className="font-serif text-lg sm:text-xl font-medium tracking-wide">ABHISHRI</span>
           <span className="text-[9px] uppercase tracking-[0.35em] text-bronze mt-1">Enterprises</span>
         </Link>
 
@@ -156,7 +156,7 @@ export function Header() {
           <div className="absolute inset-0 bg-charcoal/50" onClick={() => setMenuOpen(false)} />
           <div className="absolute left-0 top-0 h-full w-4/5 max-w-xs bg-ivory p-6 flex flex-col animate-fade-in">
             <div className="flex items-center justify-between mb-8">
-              <span className="font-serif text-lg">ABHISHREE</span>
+              <span className="font-serif text-lg">ABHISHRI</span>
               <button onClick={() => setMenuOpen(false)} aria-label="Close menu">
                 <X size={20} strokeWidth={1.5} />
               </button>
@@ -222,7 +222,7 @@ export function Footer() {
       <div className="container-page py-16 grid gap-12 md:grid-cols-2 lg:grid-cols-4">
         <div>
           <div className="flex flex-col leading-none mb-5">
-            <span className="font-serif text-xl font-medium tracking-wide">ABHISHREE</span>
+            <span className="font-serif text-xl font-medium tracking-wide">ABHISHRI</span>
             <span className="text-[9px] uppercase tracking-[0.35em] text-bronze-light mt-1">Enterprises</span>
           </div>
           <p className="text-sm leading-relaxed text-ivory/60">
@@ -239,8 +239,8 @@ export function Footer() {
               <a href="tel:+919876543210" className="hover:text-ivory transition-colors">+91 98765 43210</a>
             </li>
             <li>
-              <a href="mailto:hello@abhishreeenterprises.in" className="hover:text-ivory transition-colors">
-                hello@abhishreeenterprises.in
+              <a href="mailto:hello@abhishrienterprises.in" className="hover:text-ivory transition-colors">
+                hello@abhishrienterprises.in
               </a>
             </li>
             <li>
@@ -281,7 +281,7 @@ export function Footer() {
 
       <div className="border-t border-ivory/10">
         <div className="container-page py-6 flex flex-col sm:flex-row items-center justify-between gap-3">
-          <p className="text-xs text-ivory/40">© {new Date().getFullYear()} Abhishree Enterprises. All rights reserved.</p>
+          <p className="text-xs text-ivory/40">© {new Date().getFullYear()} Abhishri Enterprises. All rights reserved.</p>
           <p className="text-xs text-ivory/40">Secure payments via UPI, cards &amp; Cash on Delivery</p>
         </div>
       </div>

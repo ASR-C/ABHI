@@ -1,5 +1,5 @@
 /*
-# Core commerce schema for Abhishree Enterprises
+# Core commerce schema for Abhishri Enterprises
 
 1. Purpose
    Creates the relational backbone of the e-commerce platform: categories,

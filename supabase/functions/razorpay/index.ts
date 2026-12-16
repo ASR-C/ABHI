@@ -1,4 +1,4 @@
-// Razorpay payment integration for Abhishree Enterprises.
+// Razorpay payment integration for Abhishri Enterprises.
 // Creates payment orders server-side, verifies signatures + capture status via Razorpay API,
 // records failures/cancellations, and confirms payment idempotently via confirm_razorpay_payment().
 // Configure secrets RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET before use.

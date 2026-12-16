@@ -1,6 +1,6 @@
-# Supabase project configuration for Abhishree Enterprises
+# Supabase project configuration for Abhishri Enterprises
 
-project_id = "abhishree-enterprises"
+project_id = "abhishri-enterprises"
 
 [functions.razorpay]
 verify_jwt = true

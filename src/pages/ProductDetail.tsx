@@ -51,7 +51,7 @@ export function ProductDetail() {
         const p = await fetchProductBySlug(slug);
         setProduct(p);
         if (p) {
-          document.title = `${p.name} — Abhishree Enterprises`;
+          document.title = `${p.name} — Abhishri Enterprises`;
           const metaDesc = document.querySelector('meta[name="description"]');
           if (metaDesc && p.tagline) {
             metaDesc.setAttribute('content', `${p.name} — ${p.tagline}`);

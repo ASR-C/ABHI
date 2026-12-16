@@ -5,4 +5,4 @@ Disallow: /account
 Disallow: /checkout
 Disallow: /cart
 
-Sitemap: https://abhishreeenterprises.in/sitemap.xml
+Sitemap: https://abhishrienterprises.in/sitemap.xml

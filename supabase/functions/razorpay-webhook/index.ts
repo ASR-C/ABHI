@@ -1,4 +1,4 @@
-// Razorpay webhook receiver for Abhishree Enterprises.
+// Razorpay webhook receiver for Abhishri Enterprises.
 // Verifies X-Razorpay-Signature with RAZORPAY_WEBHOOK_SECRET, re-checks payment
 // state via Razorpay API, and processes payment.captured / order.paid / payment.failed idempotently.
 

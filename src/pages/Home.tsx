@@ -233,7 +233,7 @@ export function Home() {
               Personalized products matter because they carry stories, not just things.
             </p>
             <p className="mt-4 text-[15px] leading-relaxed text-charcoal/70">
-              At Abhishree Enterprises, every order is printed one at a time in our Bengaluru studio — checked,
+              At Abhishri Enterprises, every order is printed one at a time in our Bengaluru studio — checked,
               packed and shipped with the care a gift deserves.
             </p>
             <Link to="/about" className="btn-outline mt-8">

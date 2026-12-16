@@ -149,7 +149,7 @@ export async function openRazorpayCheckout(params: {
     key: createRes.data.razorpayKeyId,
     amount: createRes.data.amount,
     currency: createRes.data.currency || 'INR',
-    name: 'Abhishree Enterprises',
+    name: 'Abhishri Enterprises',
     description: `Order ${orderNumber}`,
     order_id: createRes.data.razorpayOrderId,
     prefill: {

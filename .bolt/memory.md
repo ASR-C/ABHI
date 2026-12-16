@@ -2,7 +2,7 @@
 
 ## Product intent & audience
 
-- ABHISHREE ENTERPRISES: Indian D2C personalized-gift/merchandise e-commerce platform (customization studio with image upload + custom text, live product preview).
+- ABHISHRI ENTERPRISES: Indian D2C personalized-gift/merchandise e-commerce platform (customization studio with image upload + custom text, live product preview).
 - Indian consumers: INR, COD, UPI/cards, WhatsApp support, mobile-first. English-first, Hindi possible later.
 - Built in phases (design system → catalogue → customization → DB/auth → cart/checkout → admin → payments → hardening); final deliverable must be exportable to GitHub/VS Code with full setup docs.
 

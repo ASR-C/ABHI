@@ -1,4 +1,4 @@
-# Abhishree Enterprises — E-Commerce Platform
+# Abhishri Enterprises — E-Commerce Platform
 
 Premium custom merchandise & personalized gifting store. React + TypeScript + Tailwind CSS + Supabase.
 
@@ -92,4 +92,4 @@ supabase/
 
 ## Support Channels
 
-WhatsApp and phone: +91 98765 43210 · hello@abhishreeenterprises.in
+WhatsApp and phone: +91 98765 43210 · hello@abhishrienterprises.in

@@ -14,7 +14,7 @@ export function About() {
             Personal things, made properly
           </h1>
           <p className="mx-auto mt-6 max-w-xl text-[15px] leading-relaxed text-charcoal/70">
-            Abhishree Enterprises is a Bengaluru-based custom merchandise studio helping people across India turn
+            Abhishri Enterprises is a Bengaluru-based custom merchandise studio helping people across India turn
             photographs, names and ideas into products worth keeping.
           </p>
         </div>
@@ -70,7 +70,7 @@ export function Contact() {
         {[
           { icon: Phone, title: 'Call Us', lines: ['+91 98765 43210', 'Mon–Sat, 10 am – 7 pm IST'] },
           { icon: MessageCircle, title: 'WhatsApp', lines: ['+91 98765 43210', 'Fastest replies — usually within hours'] },
-          { icon: Mail, title: 'Email', lines: ['hello@abhishreeenterprises.in', 'For orders, bulk & corporate queries'] },
+          { icon: Mail, title: 'Email', lines: ['hello@abhishrienterprises.in', 'For orders, bulk & corporate queries'] },
           { icon: MapPin, title: 'Studio', lines: ['12, Commercial Street', 'Bengaluru 560001, Karnataka'] },
         ].map(({ icon: Icon, title, lines }) => (
           <div key={title} className="border border-charcoal/10 bg-white p-6">
@@ -121,7 +121,7 @@ const policyContent: Record<string, { title: string; body: string[] }> = {
     body: [
       'We collect only the information needed to fulfil your order: name, contact details, delivery address, and the images you upload for customization.',
       'Uploaded images are used solely to produce your products and are stored securely. We never share your personal information with third parties except our delivery and payment partners, to the extent required to serve your order.',
-      'You may request deletion of your account data at any time by emailing hello@abhishreeenterprises.in.',
+      'You may request deletion of your account data at any time by emailing hello@abhishrienterprises.in.',
     ],
   },
   terms: {

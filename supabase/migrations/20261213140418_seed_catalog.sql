@@ -2,7 +2,7 @@
 # Seed categories, products, variants, coupons, FAQs
 
 1. Purpose
-   Populates the storefront with the launch catalog for Abhishree Enterprises:
+   Populates the storefront with the launch catalog for Abhishri Enterprises:
    6 categories and 14 products with gallery images and variants
    (sizes, colours, capacities), 3 coupon codes and 6 FAQs.
    No fake reviews or testimonials are seeded — those sections stay empty
@@ -171,6 +171,6 @@ FROM (VALUES
   ('How long do customized orders take?', 'Customization takes 2-3 working days and shipping adds 3-5 working days depending on your PIN code. You can track every stage from your account.', 3),
   ('Do you offer Cash on Delivery?', 'Yes, Cash on Delivery is available across India for orders up to Rs 5,000. UPI, debit and credit cards are processed securely through Razorpay.', 4),
   ('Can I return a customized product?', 'Customized products can be returned only if they arrive damaged, defective or differ from the approved preview. Non-customized items can be returned within 7 days of delivery.', 5),
-  ('Do you take bulk or corporate orders?', 'Yes. For bulk merchandise, corporate gifting and event orders, WhatsApp us at +91 98765 43210 or email hello@abhishreeenterprises.in for a custom quote.', 6)
+  ('Do you take bulk or corporate orders?', 'Yes. For bulk merchandise, corporate gifting and event orders, WhatsApp us at +91 98765 43210 or email hello@abhishrienterprises.in for a custom quote.', 6)
 ) AS v(question, answer, sort_order)
 WHERE NOT EXISTS (SELECT 1 FROM public.faqs f WHERE f.question = v.question);
